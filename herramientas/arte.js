@@ -22,7 +22,7 @@ function dibujarArte(g,a,F,logo){
   const H=Math.max(500,Math.round(finS+66));
   R(0,0,W,H,N);
   g.save();g.beginPath();g.rect(0,0,W,H);g.clip();g.strokeStyle='rgba(184,115,51,.22)';g.lineWidth=2;for(const x of [0,W])for(const r of [130,195,260]){g.beginPath();g.arc(x,H-40,r,0,Math.PI*2);g.stroke()}g.restore();
-  if(logo)g.drawImage(logo,350,62,380,380*logo.height/logo.width);
+  if(a.marca==='personal')T('ITALO AMAYA',544,130,F(800,44),'#F8FAFC','center',6);else if(logo)g.drawImage(logo,350,62,380,380*logo.height/logo.width);
   T(String(a.antetitulo||'').toUpperCase(),544,208,F(700,24),A,'center',8);
   bloque(t1,540,y1,'#F8FAFC','center',1.28);if(t2)bloque(t2,540,y2,A,'center',1.28);if(sub)bloque(sub,540,ys,B,'center',1.5);
   R(0,H,W,10,A);
@@ -55,7 +55,7 @@ function dibujarArte(g,a,F,logo){
   }
   if(a.cierre&&formato!=='frase'){const ci=ajustar(a.cierre,960,1,27,20,800);bloque(ci,540,1204,N)}
   else if(a.cierre&&a.frase)bloque(ajustar(a.cierre,960,1,27,20,800),540,1204,N);
-  R(0,1244,W,8,A);R(0,1252,W,98,N);T('etrazia.com',60,1310,F(700,28),'#FFFFFF','left',2);T('ESCALA PARA TRASCENDER.',1020,1309,F(700,20),A,'right',5);
+  R(0,1244,W,8,A);R(0,1252,W,98,N);if(a.marca==='personal')T('ITALO AMAYA',540,1310,F(700,28),'#FFFFFF','center',4);else{T('etrazia.com',60,1310,F(700,28),'#FFFFFF','left',2);T('ESCALA PARA TRASCENDER.',1020,1309,F(700,20),A,'right',5);}
 }
 (async()=>{
   const a=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),c=createCanvas(1080,1350);
