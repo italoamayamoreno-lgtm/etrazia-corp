@@ -18,12 +18,12 @@ function dibujarArte(g,a,F,logo){
   const formato=a.formato||(a.cifra?'cifra':puntos.length===4&&puntos.every(p=>p.titulo)?'tarjetas':puntos.length?'lista':'frase');
   R(0,0,W,1350,'#FFFFFF');
   const t1=ajustar(a.titular,940,3,58,42,800),t2=a.destacado?ajustar(a.destacado,940,2,58,42,800):null,sub=a.subtitulo?ajustar(a.subtitulo,780,2,28,22,400,true):null;
-  const y1=292,fin1=y1+(t1.r.length-1)*t1.s*1.28,y2=fin1+t1.s*1.28,fin2=t2?y2+(t2.r.length-1)*t2.s*1.28:fin1,ys=fin2+82,finS=sub?ys+(sub.r.length-1)*sub.s*1.5:fin2;
-  const H=Math.max(500,Math.round(finS+66));
+  const sube=a.marca==='personal'?90:0,y1=292-sube,fin1=y1+(t1.r.length-1)*t1.s*1.28,y2=fin1+t1.s*1.28,fin2=t2?y2+(t2.r.length-1)*t2.s*1.28:fin1,ys=fin2+82,finS=sub?ys+(sub.r.length-1)*sub.s*1.5:fin2;
+  const H=Math.max(500-sube,Math.round(finS+66));
   R(0,0,W,H,N);
   g.save();g.beginPath();g.rect(0,0,W,H);g.clip();g.strokeStyle='rgba(184,115,51,.22)';g.lineWidth=2;for(const x of [0,W])for(const r of [130,195,260]){g.beginPath();g.arc(x,H-40,r,0,Math.PI*2);g.stroke()}g.restore();
-  if(a.marca==='personal')T('ITALO AMAYA',544,130,F(800,44),'#F8FAFC','center',6);else if(logo)g.drawImage(logo,350,62,380,380*logo.height/logo.width);
-  T(String(a.antetitulo||'').toUpperCase(),544,208,F(700,24),A,'center',8);
+  if(a.marca!=='personal'&&logo)g.drawImage(logo,350,62,380,380*logo.height/logo.width);
+  T(String(a.antetitulo||'').toUpperCase(),544,208-sube,F(700,24),A,'center',8);
   bloque(t1,540,y1,'#F8FAFC','center',1.28);if(t2)bloque(t2,540,y2,A,'center',1.28);if(sub)bloque(sub,540,ys,B,'center',1.5);
   R(0,H,W,10,A);
   let y=H+10;
@@ -55,7 +55,7 @@ function dibujarArte(g,a,F,logo){
   }
   if(a.cierre&&formato!=='frase'){const ci=ajustar(a.cierre,960,1,27,20,800);bloque(ci,540,1204,N)}
   else if(a.cierre&&a.frase)bloque(ajustar(a.cierre,960,1,27,20,800),540,1204,N);
-  R(0,1244,W,8,A);R(0,1252,W,98,N);if(a.marca==='personal')T('ITALO AMAYA',540,1310,F(700,28),'#FFFFFF','center',4);else{T('etrazia.com',60,1310,F(700,28),'#FFFFFF','left',2);T('ESCALA PARA TRASCENDER.',1020,1309,F(700,20),A,'right',5);}
+  R(0,1244,W,8,A);R(0,1252,W,98,N);if(a.marca!=='personal'){T('etrazia.com',60,1310,F(700,28),'#FFFFFF','left',2);T('ESCALA PARA TRASCENDER.',1020,1309,F(700,20),A,'right',5);}
 }
 (async()=>{
   const a=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),c=createCanvas(1080,1350);
