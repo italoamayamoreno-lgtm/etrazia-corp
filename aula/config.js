@@ -10,4 +10,4 @@ export const firebaseConfig = {
 };
 
 // Direccion del programa que envia el correo de bienvenida (carpeta correo/). Vacio = no envia.
-export const correoWorker = '';
+export const correoWorker = 'https://aula-correo.italoamaya-moreno.workers.dev/';
