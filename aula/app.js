@@ -341,6 +341,8 @@ const tituloArchivo = n => n.replace(/\.[^.]+$/, '').replace(/[ _-]*V\d{5,6}[A-Z
 // Los PowerPoint y el material del trainer son del instructor: tampoco se marcan.
 const paraAlumno = n => /\.pdf$/i.test(n) && /material|manual|syllabus|silabo|condiciones|guide|guia/.test(llano(n)) && !/trainer|sample|muestra|respuesta|answer/.test(llano(n));
 const buscarCurso = (cursos, nombre) => cursos.find(c => llano(c.name) === llano(nombre));
+// La carpeta "Customer Experience Strategist" corresponde al curso "Customer Experience".
+const emparejar = (cursos, nombre) => buscarCurso(cursos, nombre) || cursos.filter(c => !llano(c.name).startsWith('prueba') && llano(nombre).includes(llano(c.name))).sort((a, b) => b.name.length - a.name.length)[0];
 function agruparCarpeta(archivos, cursos) {
   const utiles = [...archivos].filter(f => /\.(pdf|docx?|pptx?)$/i.test(f.name) && !/^[.~]/.test(f.name));
   // Con una subcarpeta por curso, el nombre es el segundo tramo; si eligió un solo curso, es el primero.
@@ -354,7 +356,7 @@ function agruparCarpeta(archivos, cursos) {
     grupos.get(carpeta).push(f);
   }
   return [...grupos].sort((a, b) => a[0].localeCompare(b[0])).map(([carpeta, files]) => {
-    const igual = buscarCurso(cursos, carpeta) || cursos.filter(c => !llano(c.name).startsWith('prueba') && llano(carpeta).includes(llano(c.name))).sort((a, b) => b.name.length - a.name.length)[0];
+    const igual = emparejar(cursos, carpeta);
     return { nombre: igual?.name || carpeta.replace(/_/g, ' ').trim(), existe: !!igual, files };
   });
 }
@@ -391,6 +393,30 @@ async function subirCarpeta(grupos, aviso) {
   return `Listo: ${subidos} archivos subidos, ${nuevos} cursos nuevos${repetidos ? `, ${repetidos} que ya estaban` : ''}.${fallos.length ? ' No subieron: ' + fallos.join('; ') : ''}`;
 }
 
+const preguntaValida = p => p?.texto && Array.isArray(p.opciones) && p.opciones.length > 1 && claves(p).length && claves(p).every(c => Number.isInteger(c) && c >= 0 && c < p.opciones.length);
+const simulacroValido = x => x?.title && x.minutos > 0 && x.minimo > 0 && Array.isArray(x.preguntas) && x.preguntas.length && x.preguntas.every(preguntaValida);
+const guardarSimulacro = (courseId, x) => db.set('exams/' + nuevoId(), { courseId, practica: true, title: x.title, minutos: x.minutos, minimo: x.minimo, preguntas: x.preguntas });
+// Un solo archivo con los simulacros de varios cursos; cada uno trae el nombre de su curso.
+async function subirSimulacros(file, aviso) {
+  let lista;
+  try { lista = JSON.parse(await file.text()); } catch { throw new Error('El archivo no se pudo leer.'); }
+  if (!Array.isArray(lista) || !lista.length || !lista.every(x => x.curso && simulacroValido(x))) throw new Error('El archivo no tiene el formato de los simulacros.');
+  const cursos = await db.list('courses');
+  let cargados = 0, repetidos = 0, n = 0;
+  for (const x of lista) {
+    aviso(`Cargando simulacro ${++n} de ${lista.length}: ${x.curso}`);
+    let curso = emparejar(cursos, x.curso);
+    if (!curso) {
+      curso = { id: nuevoId(), name: x.curso };
+      await db.set('courses/' + curso.id, { name: curso.name, companyId: EMPRESA });
+      cursos.push(curso);
+    }
+    if ((await db.list('exams', 'courseId', curso.id)).some(e => e.practica)) { repetidos++; continue; }
+    await guardarSimulacro(curso.id, x); cargados++;
+  }
+  return `Listo: ${cargados} simulacros cargados${repetidos ? `, ${repetidos} cursos ya tenían el suyo` : ''}.`;
+}
+
 async function adminCursos() {
   const [cursos, eds, alumnos] = await Promise.all([db.list('courses'), db.list('editions'), db.list('users', 'role', 'alumno')]);
   const tarjeta = c => {
@@ -403,6 +429,8 @@ async function adminCursos() {
     cifras([[cursos.length, 'Cursos'], [eds.length, 'Ediciones'], [alumnos.length, 'Alumnos']]) +
     bloque('Cargar carpeta de cursos', `<p class="nota">Elige tu carpeta principal, con una subcarpeta por curso. Antes de subir verás la lista.</p>
       <input type="file" id="carpeta" webkitdirectory multiple><div id="previa"></div><p id="hecho" class="estado ok"></p>`) +
+    bloque('Cargar simulacros de varios cursos', `<p class="nota">Elige el archivo "Simulacros Etrazia".</p>
+      <input type="file" id="varios" accept=".json">${boton('subirVarios', 'Cargar simulacros')}<p id="hechoSim" class="estado ok"></p>`) +
     `<h2>Cursos</h2><div class="rejilla">${cursos.map(tarjeta).join('') || '<p class="vacio">Aún no hay cursos.</p>'}</div>
     <h2>Ediciones</h2>${eds.sort((a, b) => a.start - b.start).map(e => card(`${e.courseName} · ${e.name}`, boton('abrir', 'Abrir', e.id), 'Inicia el ' + fecha(e.start))).join('') || '<p class="vacio">Sin ediciones.</p>'}
     ${bloque('Nuevo curso', `<input id="curso" placeholder="Nombre del curso">${boton('crear', 'Nuevo curso')}`)}`, {
@@ -410,6 +438,11 @@ async function adminCursos() {
     subirTodo: async () => {
       const resumen = await subirCarpeta(grupos, t => { $('#hecho').textContent = t; });
       await adminCursos(); $('#hecho').textContent = resumen;
+    },
+    subirVarios: async () => {
+      const file = $('#varios').files[0];
+      if (!file) throw new Error('Elige el archivo de simulacros.');
+      $('#hechoSim').textContent = await subirSimulacros(file, t => { $('#hechoSim').textContent = t; });
     },
     crear: async () => {
       if (!val('curso')) throw new Error('Escribe el nombre.');
@@ -465,9 +498,8 @@ async function materialCurso(courseId) {
       if (!file && !pegado) throw new Error('Elige el archivo del simulacro o pega su contenido.');
       let x;
       try { x = JSON.parse(file ? await file.text() : pegado); } catch { throw new Error('El archivo no se pudo leer.'); }
-      const valida = p => p?.texto && Array.isArray(p.opciones) && p.opciones.length > 1 && claves(p).length && claves(p).every(c => Number.isInteger(c) && c >= 0 && c < p.opciones.length);
-      if (!x.title || !(x.minutos > 0) || !(x.minimo > 0) || !Array.isArray(x.preguntas) || !x.preguntas.length || !x.preguntas.every(valida)) throw new Error('El archivo no tiene el formato del simulacro.');
-      await db.set('exams/' + nuevoId(), { courseId, practica: true, title: x.title, minutos: x.minutos, minimo: x.minimo, preguntas: x.preguntas });
+      if (!simulacroValido(x)) throw new Error('El archivo no tiene el formato del simulacro.');
+      await guardarSimulacro(courseId, x);
       await materialCurso(courseId); $('#hecho').textContent = `Simulacro cargado: ${x.preguntas.length} preguntas.`;
     },
     examen: () => nuevoExamen(courseId, () => materialCurso(courseId)),
