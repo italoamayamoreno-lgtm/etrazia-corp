@@ -338,7 +338,8 @@ const nav = () => ({ mCursos: adminCursos, mAlumnos: adminAlumnos, mReportes: ()
 const llano = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[_\s-]+/g, ' ').trim();
 const tituloArchivo = n => n.replace(/\.[^.]+$/, '').replace(/[ _-]*V\d{5,6}[A-Z]?([ _-]*SP)?$/i, '').replace(/_/g, ' ').trim();
 // El examen de muestra trae las respuestas: nunca se marca solo.
-const paraAlumno = n => /material|manual|syllabus|silabo|condiciones/.test(llano(n)) && !/sample|muestra|respuesta|answer/.test(llano(n));
+// Los PowerPoint y el material del trainer son del instructor: tampoco se marcan.
+const paraAlumno = n => /\.pdf$/i.test(n) && /material|manual|syllabus|silabo|condiciones|guide|guia/.test(llano(n)) && !/trainer|sample|muestra|respuesta|answer/.test(llano(n));
 const buscarCurso = (cursos, nombre) => cursos.find(c => llano(c.name) === llano(nombre));
 function agruparCarpeta(archivos, cursos) {
   const utiles = [...archivos].filter(f => /\.(pdf|docx?|pptx?)$/i.test(f.name) && !/^[.~]/.test(f.name));
