@@ -14,6 +14,20 @@ const CURSOS = [{
     ['Ciclo de vida según Gartner', 'Viaje del cliente · puntos de contacto · personalización'],
     ['Escalar el CX (CEMM)', 'Nivel de madurez · tecnología y automatización · casos']
   ]
+}, {
+  si: /business model canvas/i,
+  portada: 'bmc.jpg',
+  lema: 'Diseña modelos de negocio que funcionan',
+  horas: null,
+  docente: null,
+  logros: ['Construir los 9 bloques del lienzo', 'Reconocer patrones de modelo de negocio', 'Aplicar Lean Startup y Lean Canvas', 'Evaluar y pivotar tu modelo'],
+  modulos: [
+    ['Fundamentos', 'Tipos de modelo de negocio · qué es el Business Model Canvas'],
+    ['Los bloques del lienzo', 'Clientes, propuesta de valor, canales, ingresos, recursos, actividades, asociados y costes'],
+    ['Patrones de modelo de negocio', 'Desagregación · larga cola · multilateral · freemium · plataforma abierta'],
+    ['Océano Azul y Lean Startup', 'Innovación de valor · crear, medir y aprender · Lean Canvas'],
+    ['Estrategia y herramientas', 'Entorno y evaluación · mapa de empatía · ideación · prototipos']
+  ]
 }];
 export const ayuda = AYUDA;
 export const infoCurso = nombre => CURSOS.find(c => c.si.test(nombre)) || { modulos: [], logros: [] };

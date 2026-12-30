@@ -213,27 +213,33 @@ function rendir(insId, ed, ex) {
 }
 
 const porcentaje = (aciertos, total) => Math.round(100 * aciertos / total);
+const claves = p => [].concat(p.correcta ?? []);
+const acierta = (p, r) => String([].concat(r).filter(x => x >= 0).sort()) === String([...claves(p)].sort());
+
+const leidas = r => typeof r === 'string' ? r.split(',').map(Number) : r;
 
 // ---------- simulacro: sin límite de intentos, nota y explicación al terminar ----------
 function simulacro(insId, ed, ex) {
   const fin = hoy() + ex.minutos * 60000;
-  const marcadas = () => ex.preguntas.map((_, i) => { const r = $(`input[name=p${i}]:checked`); return r ? Number(r.value) : -1; });
+  // Firestore no admite listas dentro de listas: varias marcas se guardan como texto "0,1,2".
+  const marcadas = () => ex.preguntas.map((p, i) => { const r = [...document.querySelectorAll(`input[name=p${i}]:checked`)].map(x => Number(x.value)); return !r.length ? -1 : claves(p).length > 1 ? r.join(',') : r[0]; });
+  const faltantes = () => marcadas().filter(r => r === -1).length;
   let enviado = false;
   const terminar = async () => {
     if (enviado) return;
     enviado = true;
-    const respuestas = marcadas(), aciertos = ex.preguntas.filter((p, i) => p.correcta === respuestas[i]).length;
+    const respuestas = marcadas(), aciertos = ex.preguntas.filter((p, i) => acierta(p, leidas(respuestas[i]))).length;
     const itemId = `${ex.id}-${nuevoId()}`;
     try { await db.set(`submissions/${ed.id}_${yo.uid}_${itemId}`, { uid: yo.uid, editionId: ed.id, itemId, examId: ex.id, clase: 'simulacro', respuestas, aciertos, cuando: hoy() }); }
     catch (err) { enviado = false; throw err; }
     resultado(insId, ed, ex, respuestas);
   };
   pintar(`<div class="cronometro"><b id="tiempo"></b><span id="cuenta">0 de ${ex.preguntas.length} respondidas</span></div><h1>${esc(ex.title)}</h1>` +
-    ex.preguntas.map((p, i) => `<fieldset class="pregunta"><legend>${i + 1}. ${esc(p.texto)}</legend>${p.opciones.map((o, j) => `<label class="opc"><input type="radio" name="p${i}" value="${j}"><span>${esc(o)}</span></label>`).join('')}</fieldset>`).join('') +
+    ex.preguntas.map((p, i) => `<fieldset class="pregunta"><legend>${i + 1}. ${esc(p.texto)}</legend>${claves(p).length > 1 ? '<small>Marca todas las que correspondan.</small>' : ''}${p.opciones.map((o, j) => `<label class="opc"><input type="${claves(p).length > 1 ? 'checkbox' : 'radio'}" name="p${i}" value="${j}"><span>${esc(o)}</span></label>`).join('')}</fieldset>`).join('') +
     `<nav>${boton('enviar', 'Terminar y ver mi nota', '', 'cta')}${boton('volver', 'Salir sin guardar', '', 'sec')}</nav>`, {
     volver: () => { if (confirm('¿Salir? Este intento no se guardará.')) return aula(insId); },
     enviar: async () => {
-      const faltan = marcadas().filter(r => r < 0).length;
+      const faltan = faltantes();
       if (confirm(faltan ? `Te faltan ${faltan} preguntas. ¿Terminar igual?` : '¿Terminar el simulacro?')) await terminar();
     }
   });
@@ -243,18 +249,19 @@ function simulacro(insId, ed, ex) {
     $('#tiempo').textContent = `Tiempo: ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
     if (!s) { clearInterval(reloj); terminar().catch(() => alert('No se pudo guardar. Revisa tu internet y presiona Terminar.')); }
   };
-  document.querySelectorAll('.pregunta input').forEach(r => r.addEventListener('change', () => { $('#cuenta').textContent = `${marcadas().filter(x => x >= 0).length} de ${ex.preguntas.length} respondidas`; }));
+  document.querySelectorAll('.pregunta input').forEach(r => r.addEventListener('change', () => { $('#cuenta').textContent = `${ex.preguntas.length - faltantes()} de ${ex.preguntas.length} respondidas`; }));
   marcar(); reloj = setInterval(marcar, 1000);
 }
 
 function resultado(insId, ed, ex, respuestas) {
-  const total = ex.preguntas.length, aciertos = ex.preguntas.filter((p, i) => p.correcta === respuestas[i]).length;
+  const total = ex.preguntas.length, aciertos = ex.preguntas.filter((p, i) => acierta(p, leidas(respuestas[i]))).length;
+  const texto = (p, r) => [].concat(r).map(j => p.opciones[j]).filter(Boolean).join(' · ');
   const nota = porcentaje(aciertos, total), aprobado = nota >= ex.minimo;
   pintar(`<div class="nota-final ${aprobado ? 'ok' : ''}"><b>${nota}%</b><div><h1>${aprobado ? '¡Aprobado!' : 'Todavía no'}</h1><p>Acertaste ${aciertos} de ${total}. Se aprueba con ${ex.minimo}%.</p></div></div>
     <nav>${boton('otra', 'Intentar otra vez', '', 'cta')}${boton('volver', 'Volver al curso', '', 'sec')}</nav><h2>Revisión de tus respuestas</h2>` +
     ex.preguntas.map((p, i) => {
-      const bien = p.correcta === respuestas[i];
-      return `<div class="revisada ${bien ? 'ok' : 'mal'}"><b>${i + 1}. ${esc(p.texto)}</b><p>Tu respuesta: ${esc(p.opciones[respuestas[i]] ?? 'Sin responder')} — <em>${bien ? 'Correcta' : 'Incorrecta'}</em></p>${bien ? '' : `<p>Respuesta correcta: ${esc(p.opciones[p.correcta])}</p>`}${p.explicacion ? `<small>${esc(p.explicacion)}</small>` : ''}</div>`;
+      const bien = acierta(p, leidas(respuestas[i]));
+      return `<div class="revisada ${bien ? 'ok' : 'mal'}"><b>${i + 1}. ${esc(p.texto)}</b><p>Tu respuesta: ${esc(texto(p, leidas(respuestas[i])) || 'Sin responder')} — <em>${bien ? 'Correcta' : 'Incorrecta'}</em></p>${bien ? '' : `<p>Respuesta correcta: ${esc(texto(p, p.correcta))}</p>`}${p.explicacion ? `<small>${esc(p.explicacion)}</small>` : ''}</div>`;
     }).join(''), {
     otra: () => simulacro(insId, ed, ex),
     volver: () => aula(insId)
@@ -318,14 +325,27 @@ async function certificado(nombre, ed) {
 }
 
 // ---------- administrador ----------
-const menu = () => `<nav>${boton('mCursos', 'Cursos')}${boton('mAlumnos', 'Alumnos', '', 'sec')}${boton('mReportes', 'Reportes', '', 'sec')}</nav>`;
+const menu = activo => `<nav class="pestanas">${[['mCursos', 'Cursos'], ['mAlumnos', 'Alumnos'], ['mReportes', 'Reportes']].map(([a, t]) => boton(a, t, '', a === activo ? '' : 'sec')).join('')}</nav>`;
+// Misma portada y mismo ancho que la vista del alumno.
+const panel = (titulo, texto, cuerpo, mapa, activo = 'mCursos', extra = '') =>
+  pintar(banda('Panel de administración', titulo, texto, extra || '<img class="sello-banda" src="sello.png" alt="">') +
+    `<div class="caja">${activo ? menu(activo) : ''}${cuerpo}</div>`, mapa, true);
+const bloque = (titulo, cuerpo) => `<section class="bloque"><h2>${esc(titulo)}</h2>${cuerpo}</section>`;
+const cifras = lista => `<div class="cifras">${lista.map(([n, t]) => `<div><b>${n}</b><small>${t}</small></div>`).join('')}</div>`;
 const nav = () => ({ mCursos: adminCursos, mAlumnos: adminAlumnos, mReportes: () => reportes() });
 
 async function adminCursos() {
-  const [cursos, eds] = await Promise.all([db.list('courses'), db.list('editions')]);
-  pintar(menu() + `<h1>Cursos</h1>${cursos.map(c => card(c.name, boton('editar', 'Editar material', c.id, 'sec') + ' ' + boton('nuevaEd', 'Nueva edición', c.id, 'sec'))).join('') || '<p>Aún no hay cursos.</p>'}
-    <h2>Ediciones</h2>${eds.map(e => card(`${e.courseName} · ${e.name}`, boton('abrir', 'Abrir', e.id), 'Inicia el ' + fecha(e.start))).join('') || '<p>Sin ediciones.</p>'}
-    <h2>Nuevo curso</h2><input id="curso" placeholder="Nombre del curso">${boton('crear', 'Nuevo curso')}`, {
+  const [cursos, eds, alumnos] = await Promise.all([db.list('courses'), db.list('editions'), db.list('users', 'role', 'alumno')]);
+  const tarjeta = c => {
+    const info = infoCurso(c.name), n = eds.filter(e => e.courseId === c.id).length;
+    return `<article class="ficha">${info.portada ? `<img src="${info.portada}" alt="">` : '<div class="sin-portada"></div>'}<div><h3>${esc(c.name)}</h3><small>${n} ${n === 1 ? 'edición' : 'ediciones'}</small>
+      <p class="botones">${boton('editar', 'Editar material', c.id)}${boton('nuevaEd', 'Nueva edición', c.id, 'sec')}</p></div></article>`;
+  };
+  panel('Tus cursos', 'Material, ediciones y alumnos de Etrazia Academy.',
+    cifras([[cursos.length, 'Cursos'], [eds.length, 'Ediciones'], [alumnos.length, 'Alumnos']]) +
+    `<h2>Cursos</h2><div class="rejilla">${cursos.map(tarjeta).join('') || '<p class="vacio">Aún no hay cursos.</p>'}</div>
+    <h2>Ediciones</h2>${eds.sort((a, b) => a.start - b.start).map(e => card(`${e.courseName} · ${e.name}`, boton('abrir', 'Abrir', e.id), 'Inicia el ' + fecha(e.start))).join('') || '<p class="vacio">Sin ediciones.</p>'}
+    ${bloque('Nuevo curso', `<input id="curso" placeholder="Nombre del curso">${boton('crear', 'Nuevo curso')}`)}`, {
     ...nav(), editar: materialCurso, abrir: edicion,
     crear: async () => {
       if (!val('curso')) throw new Error('Escribe el nombre.');
@@ -333,7 +353,7 @@ async function adminCursos() {
     },
     nuevaEd: id => {
       const c = cursos.find(x => x.id === id);
-      pintar(menu() + `<h1>Nueva edición de ${esc(c.name)}</h1><input id="nombre" placeholder="Nombre, por ejemplo Enero 2027"><input id="inicio" type="date">${boton('guardar', 'Crear edición')}`, {
+      panel(c.name, 'Nueva edición', bloque('Datos de la edición', `<input id="nombre" placeholder="Nombre, por ejemplo Enero 2027"><input id="inicio" type="date">${boton('guardar', 'Crear edición')}`), {
         ...nav(), guardar: async () => {
           if (!val('nombre') || !val('inicio')) throw new Error('Completa nombre y fecha.');
           await db.set('editions/' + nuevoId(), { courseId: c.id, courseName: c.name, name: val('nombre'), start: new Date(val('inicio') + 'T12:00').getTime(), instructorId: '', companyId: EMPRESA });
@@ -348,12 +368,14 @@ async function materialCurso(courseId) {
   const curso = await db.get('courses/' + courseId);
   const [mat, exs, tas] = await Promise.all(['materials', 'exams', 'tasks'].map(c => db.list(c, 'courseId', courseId)));
   const fila = (col, x, nombre) => card(nombre, boton('borrar', 'Borrar', `${col}/${x.id}`, 'sec'));
-  pintar(menu() + `<h1>Material de ${esc(curso.name)}</h1>
-    <h2>Archivos</h2>${mat.map(m => fila('materials', m, m.nombre)).join('')}
-    <input type="file" id="archivo"><input id="enlace" placeholder="O enlace de Drive (https://...)"><input id="nombre" placeholder="Nombre que verá el alumno">${boton('subir', 'Subir archivo')}
-    <h2>Simulacro</h2><p class="nota">Sube el archivo del simulacro (.json). El alumno lo da las veces que quiera y ve su nota al momento.</p><input type="file" id="simulacro" accept=".json">${boton('importar', 'Cargar simulacro')}
-    <h2>Exámenes y tareas</h2>${exs.map(x => fila('exams', x, x.title)).join('')}${tas.map(x => fila('tasks', x, x.title)).join('')}
-    <nav>${boton('examen', 'Nuevo examen', '', 'sec')}${boton('tareaN', 'Nueva tarea', '', 'sec')}</nav>`, {
+  const info = infoCurso(curso.name);
+  panel(curso.name, 'Material, simulacro y evaluaciones del curso.',
+    bloque('Archivos', `${mat.map(m => fila('materials', m, m.nombre)).join('')}
+      <input type="file" id="archivo"><input id="enlace" placeholder="O enlace de Drive (https://...)"><input id="nombre" placeholder="Nombre que verá el alumno">${boton('subir', 'Subir archivo')}`) +
+    bloque('Simulacro', `<p class="nota">El alumno lo da las veces que quiera y ve su nota al momento. Sube el archivo (.json) o pega su contenido.</p>
+      <input type="file" id="simulacro" accept=".json"><textarea id="pegado" rows="2" placeholder="O pega aquí el contenido del simulacro"></textarea>${boton('importar', 'Cargar simulacro')}<p id="hecho" class="estado ok"></p>`) +
+    bloque('Exámenes y tareas', `${exs.map(x => fila('exams', x, x.title)).join('')}${tas.map(x => fila('tasks', x, x.title)).join('')}
+      <nav>${boton('examen', 'Nuevo examen', '', 'sec')}${boton('tareaN', 'Nueva tarea', '', 'sec')}</nav>`), {
     ...nav(),
     subir: async () => {
       const file = $('#archivo').files[0], enlace = val('enlace'), id = nuevoId();
@@ -370,17 +392,17 @@ async function materialCurso(courseId) {
       await db.del(ruta); materialCurso(courseId);
     },
     importar: async () => {
-      const file = $('#simulacro').files[0];
-      if (!file) throw new Error('Elige el archivo del simulacro.');
+      const file = $('#simulacro').files[0], pegado = val('pegado');
+      if (!file && !pegado) throw new Error('Elige el archivo del simulacro o pega su contenido.');
       let x;
-      try { x = JSON.parse(await file.text()); } catch { throw new Error('El archivo no se pudo leer.'); }
-      const valida = p => p?.texto && Array.isArray(p.opciones) && p.opciones.length > 1 && Number.isInteger(p.correcta) && p.correcta >= 0 && p.correcta < p.opciones.length;
+      try { x = JSON.parse(file ? await file.text() : pegado); } catch { throw new Error('El archivo no se pudo leer.'); }
+      const valida = p => p?.texto && Array.isArray(p.opciones) && p.opciones.length > 1 && claves(p).length && claves(p).every(c => Number.isInteger(c) && c >= 0 && c < p.opciones.length);
       if (!x.title || !(x.minutos > 0) || !(x.minimo > 0) || !Array.isArray(x.preguntas) || !x.preguntas.length || !x.preguntas.every(valida)) throw new Error('El archivo no tiene el formato del simulacro.');
       await db.set('exams/' + nuevoId(), { courseId, practica: true, title: x.title, minutos: x.minutos, minimo: x.minimo, preguntas: x.preguntas });
-      alert(`Simulacro cargado: ${x.preguntas.length} preguntas.`); materialCurso(courseId);
+      await materialCurso(courseId); $('#hecho').textContent = `Simulacro cargado: ${x.preguntas.length} preguntas.`;
     },
     examen: () => nuevoExamen(courseId, () => materialCurso(courseId)),
-    tareaN: () => pintar(menu() + `<h1>Nueva tarea</h1><input id="titulo" placeholder="Título"><textarea id="indic" rows="5" placeholder="Indicaciones"></textarea>${boton('guardar', 'Publicar tarea')}`, {
+    tareaN: () => panel(curso.name, 'Nueva tarea', bloque('Datos de la tarea', `<input id="titulo" placeholder="Título"><textarea id="indic" rows="5" placeholder="Indicaciones"></textarea>${boton('guardar', 'Publicar tarea')}`), {
       ...nav(), guardar: async () => {
         if (!val('titulo')) throw new Error('Escribe el título.');
         await db.set('tasks/' + nuevoId(), { courseId, title: val('titulo'), indicaciones: val('indic') }); materialCurso(courseId);
@@ -401,7 +423,7 @@ function nuevoExamen(courseId, volver) {
     preguntas.push({ texto, opciones: ops.map(o => o.t) }); correctas.push(ops.findIndex(o => o.ok));
   };
   const opcion = i => `<div class="card"><input type="radio" name="ok" value="${i}" aria-label="Correcta"><input class="opcion" placeholder="Opción ${i + 1}"></div>`;
-  const form = () => pintar(`<h1>Nuevo examen</h1><p>${preguntas.length} preguntas guardadas</p><input id="titulo" placeholder="Título" value="${esc(titulo)}">
+  const form = () => panel('Nuevo examen', 'Marca la opción correcta de cada pregunta.', `<p>${preguntas.length} preguntas guardadas</p><input id="titulo" placeholder="Título" value="${esc(titulo)}">
     <input id="pregunta" placeholder="Pregunta"><div id="ops">${opcion(0)}${opcion(1)}</div>
     <nav>${boton('opcion', 'Agregar opción', '', 'sec')}${boton('otra', 'Agregar pregunta', '', 'sec')}${boton('publicar', 'Publicar examen')}${boton('volver', 'Cancelar', '', 'sec')}</nav>`, {
     volver, opcion: () => $('#ops').insertAdjacentHTML('beforeend', opcion(document.querySelectorAll('.opcion').length)),
@@ -414,7 +436,7 @@ function nuevoExamen(courseId, volver) {
       await db.set('exams/' + id, { courseId, title: titulo, preguntas });
       volver();
     }
-  });
+  }, '');
   form();
 }
 
@@ -424,14 +446,14 @@ async function edicion(id) {
   const inst = users.filter(u => u.role === 'instructor');
   const enDosMeses = new Date(); enDosMeses.setMonth(enDosMeses.getMonth() + 2);
   let editando = null;
-  pintar(menu() + `<h1>${esc(ed.courseName)} · ${esc(ed.name)}</h1>
-    <h2>Clases en vivo</h2><input id="horario" placeholder="Días y hora, por ejemplo: martes y jueves, 7 pm" value="${esc(ed.horario)}"><input id="zoom" placeholder="Enlace de Zoom de la clase en vivo (https://...)" value="${esc(ed.zoom)}">${boton('vivo', 'Guardar clase en vivo')}
-    <h2>Sesión grabada</h2><input id="titulo" placeholder="Título de la sesión"><input id="enlace" placeholder="Enlace de la grabación en Zoom (https://...)"><input id="codigo" placeholder="Código de acceso (si tiene)">
-    <small>Disponible hasta</small><input id="vence" type="date" value="${enDosMeses.toISOString().slice(0, 10)}">${boton('guardar', 'Guardar sesión')}
-    <h2>Sesiones publicadas</h2>${ses.sort((a, b) => a.creado - b.creado).map(s => card(s.title, boton('editar', 'Editar', s.id, 'sec') + ' ' + boton('borrar', 'Borrar', s.id, 'sec'), 'Hasta el ' + fecha(s.vence))).join('') || '<p>Sin sesiones.</p>'}
-    <h2>Instructor</h2><select id="inst"><option value="">Sin asignar</option>${inst.map(u => `<option value="${esc(u.id)}" ${u.id === ed.instructorId ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>${boton('asignar', 'Asignar')}
-    <input id="iNombre" placeholder="Nombre de un instructor nuevo"><input id="iCorreo" type="email" placeholder="Su correo">${boton('altaInst', 'Registrar instructor', '', 'sec')}
-    <h2>Evaluaciones</h2>${boton('revisar', 'Revisar entregas', '', 'sec')}`, {
+  panel(ed.courseName, `Edición ${ed.name} · inicia el ${fecha(ed.start)}`,
+    bloque('Clases en vivo', `<input id="horario" placeholder="Días y hora, por ejemplo: martes y jueves, 7 pm" value="${esc(ed.horario)}"><input id="zoom" placeholder="Enlace de Zoom de la clase en vivo (https://...)" value="${esc(ed.zoom)}">${boton('vivo', 'Guardar clase en vivo')}`) +
+    bloque('Sesión grabada', `<input id="titulo" placeholder="Título de la sesión"><input id="enlace" placeholder="Enlace de la grabación en Zoom (https://...)"><input id="codigo" placeholder="Código de acceso (si tiene)">
+      <small>Disponible hasta</small><input id="vence" type="date" value="${enDosMeses.toISOString().slice(0, 10)}">${boton('guardar', 'Guardar sesión')}`) +
+    bloque('Sesiones publicadas', ses.sort((a, b) => a.creado - b.creado).map(s => card(s.title, boton('editar', 'Editar', s.id, 'sec') + ' ' + boton('borrar', 'Borrar', s.id, 'sec'), 'Hasta el ' + fecha(s.vence))).join('') || '<p class="vacio">Sin sesiones.</p>') +
+    bloque('Instructor', `<select id="inst"><option value="">Sin asignar</option>${inst.map(u => `<option value="${esc(u.id)}" ${u.id === ed.instructorId ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>${boton('asignar', 'Asignar')}
+      <input id="iNombre" placeholder="Nombre de un instructor nuevo"><input id="iCorreo" type="email" placeholder="Su correo">${boton('altaInst', 'Registrar instructor', '', 'sec')}`) +
+    bloque('Evaluaciones', boton('revisar', 'Revisar entregas', '', 'sec')), {
     ...nav(),
     vivo: async () => {
       if (val('zoom') && !soloWeb(val('zoom'))) throw new Error('El enlace debe empezar con https://');
@@ -475,8 +497,8 @@ async function adminAlumnos() {
   const filas = users.map(u => [esc(u.name) + `<small>${esc(u.email)}</small>`,
     ins.filter(i => i.uid === u.id && edDe[i.editionId]).map(i => esc(`${edDe[i.editionId].courseName} · ${edDe[i.editionId].name}`) + ' ' + boton('quitar', 'Quitar', i.id, 'sec')).join('<br>'),
     boton('reenviar', 'Reenviar acceso', u.email, 'sec')]);
-  pintar(menu() + `<h1>Alumnos</h1><input id="correo" type="email" placeholder="Correo"><input id="nombre" placeholder="Nombre completo (saldrá en el certificado)">
-    <select id="ed">${eds.map(e => `<option value="${esc(e.id)}">${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>${boton('inscribir', 'Inscribir')}<br><br>${tabla(['Alumno', 'Cursos', 'Acceso'], filas)}`, {
+  panel('Alumnos', 'Inscribe y gestiona los accesos.', bloque('Inscribir alumno', `<input id="correo" type="email" placeholder="Correo"><input id="nombre" placeholder="Nombre completo (saldrá en el certificado)">
+    <select id="ed">${eds.map(e => `<option value="${esc(e.id)}">${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>${boton('inscribir', 'Inscribir')}`) + bloque('Inscritos', tabla(['Alumno', 'Cursos', 'Acceso'], filas)), {
     ...nav(),
     inscribir: async () => {
       const ed = edDe[val('ed')];
@@ -494,14 +516,14 @@ async function adminAlumnos() {
       if (!ins.some(x => x.id !== id && x.uid === i.uid && x.courseId === i.courseId)) await db.del(`access/${i.courseId}_${i.uid}`);
       adminAlumnos();
     }
-  });
+  }, 'mAlumnos');
   $('#correo').addEventListener('change', () => { const u = users.find(x => x.email === val('correo').toLowerCase()); if (u) $('#nombre').value = u.name; });
 }
 
 async function reportes(edId) {
   const eds = await db.list('editions');
   const ed = eds.find(e => e.id === edId) || eds[0];
-  if (!ed) return pintar(menu() + '<p>Aún no hay ediciones.</p>', nav());
+  if (!ed) return panel('Reportes', '', '<p class="vacio">Aún no hay ediciones.</p>', nav(), 'mReportes');
   const [ins, users, ses, mat, exs, tas, baj, ent] = await Promise.all([
     db.list('enrollments', 'editionId', ed.id), db.list('users'), db.list(`editions/${ed.id}/sessions`),
     db.list('materials', 'courseId', ed.courseId), db.list('exams', 'courseId', ed.courseId), db.list('tasks', 'courseId', ed.courseId),
@@ -515,7 +537,7 @@ async function reportes(edId) {
     return { id: i.id, fila: [u.name, u.ingreso ? 'Sí' : 'No', `${nv} de ${ses.length}`, `${nm} de ${mat.length}`, notas.map(n => n ?? '-').join(' / ') || '-', ok ? 'Habilitado' : 'Pendiente'], ok };
   });
   const cab = ['Alumno', 'Ingresó', 'Videos', 'Material', 'Notas', 'Certificado'];
-  pintar(menu() + `<h1>Reportes</h1><select id="ed">${eds.map(e => `<option value="${esc(e.id)}" ${e.id === ed.id ? 'selected' : ''}>${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>
+  panel('Reportes', 'Avance y certificados por edición.', cifras([[datos.length, 'Inscritos'], [datos.filter(d => d.ok).length, 'Con certificado habilitado']]) + `<select id="ed">${eds.map(e => `<option value="${esc(e.id)}" ${e.id === ed.id ? 'selected' : ''}>${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>
     ${tabla(cab, datos.map(d => [...d.fila.slice(0, 5).map(esc), d.ok ? 'Habilitado' : boton('habilitar', 'Pendiente', d.id, 'sec')]))}<br>${boton('csv', 'Descargar reporte')}`, {
     ...nav(),
     habilitar: async id => { if (confirm('¿Habilitar el certificado a mano?')) { await db.update('enrollments/' + id, { certManual: true }); reportes(ed.id); } },
@@ -525,17 +547,17 @@ async function reportes(edId) {
       a.href = URL.createObjectURL(new Blob(['\ufeff' + [cab, ...datos.map(d => d.fila)].map(f => f.map(celda).join(';')).join('\r\n')], { type: 'text/csv' }));
       a.download = `Reporte ${ed.name}.csv`; a.click();
     }
-  });
+  }, 'mReportes');
   $('#ed').addEventListener('change', () => reportes($('#ed').value));
 }
 
 // ---------- instructor y revisión ----------
 async function instructorInicio() {
   const eds = await db.list('editions', 'instructorId', yo.uid);
-  pintar('<h1>Mis ediciones</h1>' + (eds.map(e => card(`${e.courseName} · ${e.name}`, boton('revisar', 'Revisar entregas', e.id) + ' ' + boton('examen', 'Nuevo examen', e.courseId, 'sec'))).join('') || '<p>Sin ediciones asignadas.</p>'), {
+  pintar(banda('Panel del instructor', 'Mis ediciones') + '<div class="caja">' + (eds.map(e => card(`${e.courseName} · ${e.name}`, boton('revisar', 'Revisar entregas', e.id) + ' ' + boton('examen', 'Nuevo examen', e.courseId, 'sec'))).join('') || '<p class="vacio">Sin ediciones asignadas.</p>') + '</div>', {
     revisar: id => revisar(id, instructorInicio),
     examen: courseId => nuevoExamen(courseId, instructorInicio)
-  });
+  }, true);
 }
 
 async function revisar(edId, volver) {
@@ -551,11 +573,11 @@ async function revisar(edId, volver) {
   for (const i of ins) nombres[i.uid] = (await db.get('users/' + i.uid))?.name;
   const titulo = id => [...exs, ...tas].find(x => x.id === id)?.title || 'Eliminado';
   ent.splice(0, ent.length, ...ent.filter(s => s.clase !== 'simulacro'));
-  pintar(`<nav>${boton('volver', 'Volver', '', 'sec')}</nav><h1>Entregas · ${esc(ed.name)}</h1>` + (ent.map((s, n) => card(
+  pintar(banda(ed.courseName, `Entregas · ${ed.name}`) + `<div class="caja"><nav>${boton('volver', 'Volver', '', 'sec')}</nav>` + (ent.map((s, n) => card(
     `${nombres[s.uid] || 'Alumno'} · ${titulo(s.itemId)}`,
     s.clase === 'examen' ? esc('Nota ' + s.grade) : boton('ver', 'Ver archivo', s.id, 'sec'),
     s.clase === 'tarea' && s.grade != null ? 'Nota ' + s.grade : '') +
-    (s.clase === 'tarea' ? `<input id="n${n}" type="number" min="0" max="20" placeholder="Nota (0 a 20)" value="${esc(s.grade)}"><input id="c${n}" placeholder="Comentario" value="${esc(s.comment)}">${boton('nota', 'Guardar nota', n)}` : '')).join('') || '<p>Aún no hay entregas.</p>'), {
+    (s.clase === 'tarea' ? `<input id="n${n}" type="number" min="0" max="20" placeholder="Nota (0 a 20)" value="${esc(s.grade)}"><input id="c${n}" placeholder="Comentario" value="${esc(s.comment)}">${boton('nota', 'Guardar nota', n)}` : '')).join('') || '<p class="vacio">Aún no hay entregas.</p>') + '</div>', {
     volver,
     ver: id => bajarArchivo('submissions/' + id),
     nota: async n => {
@@ -564,5 +586,5 @@ async function revisar(edId, volver) {
       await db.update('submissions/' + ent[n].id, { grade: g, comment: val('c' + n) });
       revisar(edId, volver);
     }
-  });
+  }, true);
 }
