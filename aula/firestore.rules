@@ -1,0 +1,82 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function base() { return /databases/$(database)/documents; }
+    function member() { return signed() && exists(/databases/$(database)/documents/users/$(uid())); }
+    function role() { return get(/databases/$(database)/documents/users/$(uid())).data.role; }
+    function admin() { return member() && role() == 'admin'; }
+    function instructor() { return member() && role() == 'instructor'; }
+    function teaches(editionId) { return instructor() && get(/databases/$(database)/documents/editions/$(editionId)).data.instructorId == uid(); }
+    function enrolled(editionId) { return member() && exists(/databases/$(database)/documents/enrollments/$(editionId + '_' + uid())); }
+    function hasCourse(courseId) { return member() && exists(/databases/$(database)/documents/access/$(courseId + '_' + uid())); }
+
+    match /users/{id} {
+      allow read: if admin() || (signed() && id == uid()) || instructor();
+      allow create, delete: if admin();
+      allow update: if admin() || (member() && id == uid() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ingreso']));
+    }
+    match /courses/{id} { allow read: if member(); allow write: if admin(); }
+    match /editions/{editionId} {
+      allow read: if admin() || enrolled(editionId) || (instructor() && resource.data.instructorId == uid());
+      allow write: if admin();
+      match /sessions/{id} {
+        allow read: if admin() || teaches(editionId) || enrolled(editionId);
+        allow write: if admin();
+        match /secreto/{doc} {
+          allow read: if admin() || teaches(editionId) || (enrolled(editionId)
+            && request.time.toMillis() < get(/databases/$(database)/documents/editions/$(editionId)/sessions/$(id)).data.vence);
+          allow write: if admin();
+        }
+      }
+    }
+    match /enrollments/{id} {
+      allow read: if admin() || (member() && resource.data.uid == uid()) || (instructor() && teaches(resource.data.editionId));
+      allow write: if admin();
+    }
+    match /access/{id} { allow read, write: if admin(); }
+    match /materials/{id} {
+      allow read: if admin() || instructor() || hasCourse(resource.data.courseId);
+      allow write: if admin();
+      match /parts/{n} {
+        allow read: if admin() || instructor() || hasCourse(get(/databases/$(database)/documents/materials/$(id)).data.courseId);
+        allow write: if admin();
+      }
+    }
+    match /exams/{id} {
+      allow read: if admin() || instructor() || hasCourse(resource.data.courseId);
+      allow create, update: if admin() || instructor();
+      allow delete: if admin();
+    }
+    match /examKeys/{id} { allow read, create, update: if admin() || instructor(); allow delete: if admin(); }
+    match /tasks/{id} {
+      allow read: if admin() || instructor() || hasCourse(resource.data.courseId);
+      allow write: if admin();
+    }
+    match /downloads/{id} {
+      allow read: if admin() || (member() && resource.data.uid == uid());
+      allow create, update: if member() && request.resource.data.uid == uid()
+        && enrolled(request.resource.data.editionId)
+        && id == request.resource.data.editionId + '_' + uid() + '_' + request.resource.data.itemId;
+    }
+    match /submissions/{id} {
+      function mine(d) { return member() && d.uid == uid(); }
+      function valid() {
+        return mine(request.resource.data) && enrolled(request.resource.data.editionId)
+          && id == request.resource.data.editionId + '_' + uid() + '_' + request.resource.data.itemId
+          && !('grade' in request.resource.data) && !('comment' in request.resource.data);
+      }
+      allow read: if admin() || (member() && resource.data.uid == uid()) || (instructor() && teaches(resource.data.editionId));
+      allow create: if valid();
+      // La tarea se puede reemplazar mientras no tenga nota; el examen es de un solo intento.
+      allow update: if (mine(resource.data) && resource.data.clase == 'tarea' && !('grade' in resource.data) && valid())
+        || ((admin() || teaches(resource.data.editionId)) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['grade', 'comment']));
+      match /parts/{n} {
+        function parent() { return get(/databases/$(database)/documents/submissions/$(id)).data; }
+        allow read: if admin() || mine(parent()) || teaches(parent().editionId);
+        allow write: if mine(parent()) && !('grade' in parent());
+      }
+    }
+  }
+}

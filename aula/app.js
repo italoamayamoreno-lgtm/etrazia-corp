@@ -1,0 +1,435 @@
+import { db, auth, demo } from './datos.js';
+
+const LIMITE = 5 * 1024 * 1024, PARTE = 700 * 1024, NOTA_MIN = 14, EMPRESA = 'etrazia';
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const val = id => $('#' + id).value.trim();
+const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const hoy = () => Date.now();
+const fecha = ms => new Date(ms).toLocaleDateString('es-PE');
+const soloWeb = u => /^https:\/\//i.test(u);
+let yo = null, acciones = {};
+
+// ---------- utilidades de pantalla ----------
+function pintar(html, mapa = {}) {
+  acciones = mapa;
+  $('#vista').innerHTML = (demo ? '<p class="aviso">Modo demostración: los datos quedan solo en este navegador.</p>' : '') + html;
+}
+const boton = (accion, texto, arg = '', clase = '', off = false) =>
+  `<button class="${clase}" data-a="${accion}" data-x="${esc(arg)}" ${off ? 'disabled' : ''}>${esc(texto)}</button>`;
+const card = (titulo, derecha = '', sub = '') =>
+  `<div class="card"><div><b>${esc(titulo)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div><div>${derecha}</div></div>`;
+const tabla = (cab, filas) =>
+  `<div class="tabla"><table><tr>${cab.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${filas.map(f => `<tr>${f.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</table></div>`;
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-a]');
+  if (!b) return;
+  const fn = b.dataset.a === 'salir' ? () => auth.signOut() : acciones[b.dataset.a];
+  if (!fn) return;
+  b.disabled = true;
+  try { await fn(b.dataset.x); }
+  catch (err) { console.error(err); alert(err.message || 'No se pudo completar.'); }
+  finally { b.disabled = false; }
+});
+
+// ---------- archivos en partes ----------
+async function guardarArchivo(ruta, file, extra) {
+  if (file.size > LIMITE) throw new Error('El archivo supera 5 MB. Usa un enlace de Drive.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const partes = Math.ceil(bytes.length / PARTE);
+  // Primero el documento principal: las reglas de las partes lo consultan.
+  await db.set(ruta, { ...extra, archivo: file.name, tipo: file.type, partes });
+  for (let i = 0; i < partes; i++) await db.set(`${ruta}/parts/${i}`, { data: db.bytes(bytes.subarray(i * PARTE, (i + 1) * PARTE)) });
+}
+async function bajarArchivo(ruta) {
+  const d = await db.get(ruta);
+  if (d.enlace) { window.open(d.enlace, '_blank', 'noopener'); return; }
+  const trozos = [];
+  for (let i = 0; i < d.partes; i++) trozos.push(db.unbytes((await db.get(`${ruta}/parts/${i}`)).data));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(trozos, { type: 'application/octet-stream' }));
+  a.download = d.archivo; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+
+// ---------- ingreso ----------
+function ingreso(msg = '') {
+  $('#quien').innerHTML = '';
+  pintar(`<div class="acceso"><h1>Ingresa a tu aula</h1>${msg ? `<p class="aviso">${esc(msg)}</p>` : ''}
+    <input id="correo" type="email" placeholder="Correo" autocomplete="username">
+    <input id="clave" type="password" placeholder="Clave" autocomplete="current-password">
+    ${boton('entrar', 'Ingresar')} ${boton('olvide', 'Olvidé mi clave', '', 'sec')}
+    ${demo ? '<small>Demostración: admin@demo.pe / demo123</small>' : ''}</div>`, {
+    entrar: () => auth.signIn(val('correo').toLowerCase(), val('clave')),
+    olvide: async () => {
+      if (!val('correo')) throw new Error('Escribe tu correo.');
+      await auth.reset(val('correo').toLowerCase());
+      alert('Si el correo está registrado, recibirás un mensaje para crear tu clave.');
+    }
+  });
+}
+auth.onChange(async u => {
+  if (!u) { yo = null; return ingreso(); }
+  const perfil = await db.get('users/' + u.uid);
+  if (!perfil) { await auth.signOut(); return ingreso('Tu correo no tiene acceso todavía.'); }
+  yo = { uid: u.uid, ...perfil };
+  if (yo.role === 'alumno' && !yo.ingreso) await db.update('users/' + yo.uid, { ingreso: true });
+  $('#quien').innerHTML = `${esc(yo.name)} &nbsp; ${boton('salir', 'Salir', '', 'sec')}`;
+  yo.role === 'admin' ? adminCursos() : yo.role === 'instructor' ? instructorInicio() : misCursos();
+});
+
+// ---------- alumno ----------
+async function misCursos() {
+  const ins = await db.list('enrollments', 'uid', yo.uid);
+  const filas = [];
+  for (const i of ins) {
+    const ed = await db.get('editions/' + i.editionId);
+    if (ed) filas.push(card(`${ed.courseName} · ${ed.name}`, boton('entrar', 'Entrar', i.id), 'Inicia el ' + fecha(ed.start)));
+  }
+  pintar('<h1>Mis cursos</h1>' + (filas.join('') || '<p>Aún no tienes cursos asignados.</p>'), { entrar: aula });
+}
+
+async function datosAlumno(insId) {
+  const ins = await db.get('enrollments/' + insId);
+  const ed = await db.get('editions/' + ins.editionId);
+  const [sesiones, material, examenes, tareas, bajadas, entregas] = await Promise.all([
+    db.list(`editions/${ed.id}/sessions`), db.list('materials', 'courseId', ed.courseId),
+    db.list('exams', 'courseId', ed.courseId), db.list('tasks', 'courseId', ed.courseId),
+    db.list('downloads', 'uid', yo.uid), db.list('submissions', 'uid', yo.uid)
+  ]);
+  const hecho = new Set(bajadas.filter(b => b.editionId === ed.id).map(b => b.itemId));
+  const ent = Object.fromEntries(entregas.filter(x => x.editionId === ed.id).map(x => [x.itemId, x]));
+  sesiones.sort((a, b) => a.creado - b.creado);
+  // El enlace va aparte: las reglas solo lo entregan mientras la sesión está vigente.
+  for (const s of sesiones) if (hoy() < s.vence) Object.assign(s, await db.get(`editions/${ed.id}/sessions/${s.id}/secreto/video`), { id: s.id });
+  const requisitos = [
+    ...sesiones.map(s => [s.title, hecho.has(s.id), hecho.has(s.id) ? 'Descargado' : 'Pendiente']),
+    ...material.map(m => [m.nombre, hecho.has(m.id), hecho.has(m.id) ? 'Descargado' : 'Pendiente']),
+    ...[...examenes, ...tareas].map(x => {
+      const n = ent[x.id]?.grade;
+      return [x.title, n != null && n >= NOTA_MIN, n != null ? 'Nota ' + n : ent[x.id] ? 'Por calificar' : 'Pendiente'];
+    })
+  ];
+  const listo = ins.certManual === true || (sesiones.length > 0 && requisitos.every(r => r[1]));
+  return { ins, ed, sesiones, material, examenes, tareas, hecho, ent, requisitos, listo };
+}
+const anotar = (ed, itemId) => db.set(`downloads/${ed.id}_${yo.uid}_${itemId}`, { uid: yo.uid, editionId: ed.id, itemId, cuando: hoy() });
+
+async function aula(insId) {
+  const d = await datosAlumno(insId), { ed } = d;
+  const sesiones = d.sesiones.map(s => {
+    const vigente = hoy() < s.vence;
+    return card(s.title, boton('video', vigente ? 'Descargar video' : 'Ya no disponible', s.id, '', !vigente),
+      vigente ? `Disponible hasta el ${fecha(s.vence)}${s.codigo ? ' · Código: ' + s.codigo : ''}` : '');
+  }).join('');
+  pintar(`<nav>${boton('volver', 'Mis cursos', '', 'sec')}</nav><h1>${esc(ed.courseName)} · ${esc(ed.name)}</h1>
+    <h2>Clases grabadas</h2>${sesiones || '<p>Aún no hay grabaciones.</p>'}
+    <h2>Material</h2>${d.material.map(m => card(m.nombre, boton('material', 'Descargar', m.id))).join('') || '<p>Sin material.</p>'}
+    ${d.examenes.length + d.tareas.length ? '<h2>Evaluaciones</h2>' : ''}
+    ${d.examenes.map(x => card(x.title, d.ent[x.id] ? esc(d.ent[x.id].grade != null ? 'Nota ' + d.ent[x.id].grade : 'Enviado') : boton('rendir', 'Rendir', x.id, 'sec'))).join('')}
+    ${d.tareas.map(x => card(x.title, d.ent[x.id]?.grade != null ? esc('Nota ' + d.ent[x.id].grade) : boton('tarea', d.ent[x.id] ? 'Reemplazar' : 'Entregar', x.id, 'sec'), d.ent[x.id]?.comment || '')).join('')}
+    <h2>Certificado</h2>${card('Certificado', boton('avance', 'Ver mi avance', '', 'sec'))}`, {
+    volver: misCursos,
+    video: async id => {
+      const s = d.sesiones.find(x => x.id === id);
+      window.open(s.enlace, '_blank', 'noopener');
+      await anotar(ed, id);
+    },
+    material: async id => { await bajarArchivo('materials/' + id); await anotar(ed, id); },
+    rendir: id => rendir(insId, ed, d.examenes.find(x => x.id === id)),
+    tarea: id => entregar(insId, ed, d.tareas.find(x => x.id === id)),
+    avance: () => avance(insId)
+  });
+}
+
+function rendir(insId, ed, ex) {
+  pintar(`<h1>${esc(ex.title)}</h1><p class="aviso">Un solo intento.</p>` + ex.preguntas.map((p, i) =>
+    `<h2>${i + 1}. ${esc(p.texto)}</h2>` + p.opciones.map((o, j) => `<label class="card"><span><input type="radio" name="p${i}" value="${j}">${esc(o)}</span></label>`).join('')).join('') +
+    `<nav>${boton('enviar', 'Enviar examen')}${boton('volver', 'Cancelar', '', 'sec')}</nav>`, {
+    volver: () => aula(insId),
+    enviar: async () => {
+      const respuestas = ex.preguntas.map((_, i) => { const r = $(`input[name=p${i}]:checked`); return r ? Number(r.value) : -1; });
+      if (respuestas.includes(-1)) throw new Error('Responde todas las preguntas.');
+      if (!confirm('¿Enviar el examen?')) return;
+      await db.set(`submissions/${ed.id}_${yo.uid}_${ex.id}`, { uid: yo.uid, editionId: ed.id, itemId: ex.id, clase: 'examen', respuestas, cuando: hoy() });
+      aula(insId);
+    }
+  });
+}
+
+function entregar(insId, ed, t) {
+  const ruta = `submissions/${ed.id}_${yo.uid}_${t.id}`;
+  const base = { uid: yo.uid, editionId: ed.id, itemId: t.id, clase: 'tarea', cuando: hoy() };
+  pintar(`<h1>${esc(t.title)}</h1><p class="aviso">${esc(t.indicaciones)}</p>
+    <input type="file" id="archivo"><input id="enlace" placeholder="O pega un enlace de Drive (https://...)">
+    <nav>${boton('enviar', 'Enviar tarea')}${boton('volver', 'Cancelar', '', 'sec')}</nav>`, {
+    volver: () => aula(insId),
+    enviar: async () => {
+      const file = $('#archivo').files[0], enlace = val('enlace');
+      if (file) await guardarArchivo(ruta, file, base);
+      else if (soloWeb(enlace)) await db.set(ruta, { ...base, enlace });
+      else throw new Error('Elige un archivo o pega un enlace que empiece con https://');
+      aula(insId);
+    }
+  });
+}
+
+async function avance(insId) {
+  const d = await datosAlumno(insId);
+  pintar(`<h1>${esc(d.ed.courseName)} · Mi avance</h1>${tabla(['Requisito', 'Estado'], d.requisitos.map(r => [esc(r[0]), esc(r[2])]))}
+    <br><nav>${boton('cert', 'Descargar certificado', '', '', !d.listo)}${boton('volver', 'Volver al curso', '', 'sec')}</nav>`, {
+    volver: () => aula(insId),
+    cert: () => certificado(yo.name, d.ed)
+  });
+}
+
+async function certificado(nombre, ed) {
+  const logo = new Uint8Array(await (await fetch('logo.png')).arrayBuffer());
+  const pdf = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const linea = (t, y, tam, estilo = 'normal', color = '#1E293B') => {
+    pdf.setFont('helvetica', estilo); pdf.setFontSize(tam); pdf.setTextColor(color);
+    pdf.text(t, 148.5, y, { align: 'center', maxWidth: 240 });
+  };
+  pdf.setDrawColor('#B87333'); pdf.setLineWidth(1.2); pdf.rect(10, 10, 277, 190);
+  pdf.addImage(logo, 'PNG', 108.5, 24, 80, 20); linea('CERTIFICADO', 62, 13, 'bold', '#B87333');
+  linea('Etrazia Academy certifica que', 76, 13); linea(nombre, 96, 30, 'bold', '#0B1120');
+  linea('completó el curso', 110, 13); linea(ed.courseName, 124, 20, 'bold');
+  linea(`Edición ${ed.name} · Emitido el ${fecha(hoy())}`, 136, 11, 'normal', '#64748B');
+  pdf.setDrawColor('#94A3B8'); pdf.setLineWidth(.3); pdf.line(108, 168, 189, 168);
+  linea('Italo Amaya', 175, 12, 'bold'); linea('Founder y CEO de Etrazia', 181, 11, 'normal', '#64748B');
+  pdf.save('Certificado Etrazia.pdf');
+}
+
+// ---------- administrador ----------
+const menu = () => `<nav>${boton('mCursos', 'Cursos')}${boton('mAlumnos', 'Alumnos', '', 'sec')}${boton('mReportes', 'Reportes', '', 'sec')}</nav>`;
+const nav = () => ({ mCursos: adminCursos, mAlumnos: adminAlumnos, mReportes: () => reportes() });
+
+async function adminCursos() {
+  const [cursos, eds] = await Promise.all([db.list('courses'), db.list('editions')]);
+  pintar(menu() + `<h1>Cursos</h1>${cursos.map(c => card(c.name, boton('editar', 'Editar material', c.id, 'sec') + ' ' + boton('nuevaEd', 'Nueva edición', c.id, 'sec'))).join('') || '<p>Aún no hay cursos.</p>'}
+    <h2>Ediciones</h2>${eds.map(e => card(`${e.courseName} · ${e.name}`, boton('abrir', 'Abrir', e.id), 'Inicia el ' + fecha(e.start))).join('') || '<p>Sin ediciones.</p>'}
+    <h2>Nuevo curso</h2><input id="curso" placeholder="Nombre del curso">${boton('crear', 'Nuevo curso')}`, {
+    ...nav(), editar: materialCurso, abrir: edicion,
+    crear: async () => {
+      if (!val('curso')) throw new Error('Escribe el nombre.');
+      await db.set('courses/' + nuevoId(), { name: val('curso'), companyId: EMPRESA }); adminCursos();
+    },
+    nuevaEd: id => {
+      const c = cursos.find(x => x.id === id);
+      pintar(menu() + `<h1>Nueva edición de ${esc(c.name)}</h1><input id="nombre" placeholder="Nombre, por ejemplo Enero 2027"><input id="inicio" type="date">${boton('guardar', 'Crear edición')}`, {
+        ...nav(), guardar: async () => {
+          if (!val('nombre') || !val('inicio')) throw new Error('Completa nombre y fecha.');
+          await db.set('editions/' + nuevoId(), { courseId: c.id, courseName: c.name, name: val('nombre'), start: new Date(val('inicio') + 'T12:00').getTime(), instructorId: '', companyId: EMPRESA });
+          adminCursos();
+        }
+      });
+    }
+  });
+}
+
+async function materialCurso(courseId) {
+  const curso = await db.get('courses/' + courseId);
+  const [mat, exs, tas] = await Promise.all(['materials', 'exams', 'tasks'].map(c => db.list(c, 'courseId', courseId)));
+  const fila = (col, x, nombre) => card(nombre, boton('borrar', 'Borrar', `${col}/${x.id}`, 'sec'));
+  pintar(menu() + `<h1>Material de ${esc(curso.name)}</h1>
+    <h2>Archivos</h2>${mat.map(m => fila('materials', m, m.nombre)).join('')}
+    <input type="file" id="archivo"><input id="enlace" placeholder="O enlace de Drive (https://...)"><input id="nombre" placeholder="Nombre que verá el alumno">${boton('subir', 'Subir archivo')}
+    <h2>Exámenes y tareas</h2>${exs.map(x => fila('exams', x, x.title)).join('')}${tas.map(x => fila('tasks', x, x.title)).join('')}
+    <nav>${boton('examen', 'Nuevo examen', '', 'sec')}${boton('tareaN', 'Nueva tarea', '', 'sec')}</nav>`, {
+    ...nav(),
+    subir: async () => {
+      const file = $('#archivo').files[0], enlace = val('enlace'), id = nuevoId();
+      const nombre = val('nombre') || file?.name;
+      if (file) await guardarArchivo('materials/' + id, file, { courseId, nombre, companyId: EMPRESA });
+      else if (soloWeb(enlace) && nombre) await db.set('materials/' + id, { courseId, nombre, enlace, companyId: EMPRESA });
+      else throw new Error('Elige un archivo, o pega un enlace con https:// y ponle nombre.');
+      materialCurso(courseId);
+    },
+    borrar: async ruta => {
+      if (!confirm('¿Borrar?')) return;
+      const d = await db.get(ruta);
+      for (let i = 0; i < (d.partes || 0); i++) await db.del(`${ruta}/parts/${i}`);
+      await db.del(ruta); materialCurso(courseId);
+    },
+    examen: () => nuevoExamen(courseId, () => materialCurso(courseId)),
+    tareaN: () => pintar(menu() + `<h1>Nueva tarea</h1><input id="titulo" placeholder="Título"><textarea id="indic" rows="5" placeholder="Indicaciones"></textarea>${boton('guardar', 'Publicar tarea')}`, {
+      ...nav(), guardar: async () => {
+        if (!val('titulo')) throw new Error('Escribe el título.');
+        await db.set('tasks/' + nuevoId(), { courseId, title: val('titulo'), indicaciones: val('indic') }); materialCurso(courseId);
+      }
+    })
+  });
+}
+
+function nuevoExamen(courseId, volver) {
+  const preguntas = [], correctas = [];
+  let titulo = '';
+  const leer = () => {
+    titulo = val('titulo');
+    const texto = val('pregunta');
+    const ops = [...document.querySelectorAll('.opcion')].map((o, i) => ({ t: o.value.trim(), ok: $(`input[name=ok][value="${i}"]`).checked })).filter(o => o.t);
+    if (!texto && !ops.length) return;
+    if (!texto || ops.length < 2 || !ops.some(o => o.ok)) throw new Error('Completa la pregunta, al menos dos opciones y marca la correcta.');
+    preguntas.push({ texto, opciones: ops.map(o => o.t) }); correctas.push(ops.findIndex(o => o.ok));
+  };
+  const opcion = i => `<div class="card"><input type="radio" name="ok" value="${i}" aria-label="Correcta"><input class="opcion" placeholder="Opción ${i + 1}"></div>`;
+  const form = () => pintar(`<h1>Nuevo examen</h1><p>${preguntas.length} preguntas guardadas</p><input id="titulo" placeholder="Título" value="${esc(titulo)}">
+    <input id="pregunta" placeholder="Pregunta"><div id="ops">${opcion(0)}${opcion(1)}</div>
+    <nav>${boton('opcion', 'Agregar opción', '', 'sec')}${boton('otra', 'Agregar pregunta', '', 'sec')}${boton('publicar', 'Publicar examen')}${boton('volver', 'Cancelar', '', 'sec')}</nav>`, {
+    volver, opcion: () => $('#ops').insertAdjacentHTML('beforeend', opcion(document.querySelectorAll('.opcion').length)),
+    otra: () => { leer(); form(); },
+    publicar: async () => {
+      leer();
+      if (!titulo || !preguntas.length) throw new Error('Falta el título o las preguntas.');
+      const id = nuevoId();
+      await db.set('examKeys/' + id, { correctas });
+      await db.set('exams/' + id, { courseId, title: titulo, preguntas });
+      volver();
+    }
+  });
+  form();
+}
+
+async function edicion(id) {
+  const ed = await db.get('editions/' + id);
+  const [ses, users] = await Promise.all([db.list(`editions/${id}/sessions`), db.list('users')]);
+  const inst = users.filter(u => u.role === 'instructor');
+  const enDosMeses = new Date(); enDosMeses.setMonth(enDosMeses.getMonth() + 2);
+  let editando = null;
+  pintar(menu() + `<h1>${esc(ed.courseName)} · ${esc(ed.name)}</h1>
+    <h2>Sesión</h2><input id="titulo" placeholder="Título de la sesión"><input id="enlace" placeholder="Enlace de la grabación en Zoom (https://...)"><input id="codigo" placeholder="Código de acceso (si tiene)">
+    <small>Disponible hasta</small><input id="vence" type="date" value="${enDosMeses.toISOString().slice(0, 10)}">${boton('guardar', 'Guardar sesión')}
+    <h2>Sesiones publicadas</h2>${ses.sort((a, b) => a.creado - b.creado).map(s => card(s.title, boton('editar', 'Editar', s.id, 'sec') + ' ' + boton('borrar', 'Borrar', s.id, 'sec'), 'Hasta el ' + fecha(s.vence))).join('') || '<p>Sin sesiones.</p>'}
+    <h2>Instructor</h2><select id="inst"><option value="">Sin asignar</option>${inst.map(u => `<option value="${esc(u.id)}" ${u.id === ed.instructorId ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>${boton('asignar', 'Asignar')}
+    <input id="iNombre" placeholder="Nombre de un instructor nuevo"><input id="iCorreo" type="email" placeholder="Su correo">${boton('altaInst', 'Registrar instructor', '', 'sec')}
+    <h2>Evaluaciones</h2>${boton('revisar', 'Revisar entregas', '', 'sec')}`, {
+    ...nav(),
+    guardar: async () => {
+      if (!val('titulo') || !soloWeb(val('enlace')) || !val('vence')) throw new Error('Completa título, enlace con https:// y fecha.');
+      const previa = ses.find(s => s.id === editando);
+      const ruta = `editions/${id}/sessions/${editando || nuevoId()}`;
+      await db.set(ruta, { title: val('titulo'), vence: new Date(val('vence') + 'T23:59').getTime(), creado: previa?.creado || hoy() });
+      await db.set(ruta + '/secreto/video', { enlace: val('enlace'), codigo: val('codigo') });
+      edicion(id);
+    },
+    editar: async sid => {
+      const s = { ...ses.find(x => x.id === sid), ...await db.get(`editions/${id}/sessions/${sid}/secreto/video`) }; editando = sid;
+      $('#titulo').value = s.title; $('#enlace').value = s.enlace; $('#codigo').value = s.codigo; $('#vence').value = new Date(s.vence).toLocaleDateString('en-CA'); $('#titulo').focus();
+    },
+    borrar: async sid => { if (confirm('¿Borrar la sesión? El video en Zoom se borra aparte.')) { await db.del(`editions/${id}/sessions/${sid}/secreto/video`); await db.del(`editions/${id}/sessions/${sid}`); edicion(id); } },
+    asignar: async () => { await db.update('editions/' + id, { instructorId: val('inst') }); alert('Instructor asignado.'); edicion(id); },
+    altaInst: async () => { await registrar(val('iCorreo').toLowerCase(), val('iNombre'), 'instructor'); edicion(id); },
+    revisar: () => revisar(id, () => edicion(id))
+  });
+}
+
+async function registrar(correo, nombre, rol) {
+  const previo = (await db.list('users', 'email', correo))[0];
+  if (previo) {
+    if (rol === 'instructor' && previo.role !== 'instructor') throw new Error('Ese correo ya es de un alumno. Usa otro para el instructor.');
+    return previo.id;
+  }
+  if (!correo.includes('@') || !nombre) throw new Error('Escribe nombre y correo.');
+  const uid = await auth.createAccount(correo);
+  await db.set('users/' + uid, { email: correo, name: nombre, role: rol, companyId: EMPRESA, ...auth.demoExtra });
+  await auth.reset(correo);
+  return uid;
+}
+
+async function adminAlumnos() {
+  const [eds, users, ins] = await Promise.all([db.list('editions'), db.list('users', 'role', 'alumno'), db.list('enrollments')]);
+  const edDe = Object.fromEntries(eds.map(e => [e.id, e]));
+  const filas = users.map(u => [esc(u.name) + `<small>${esc(u.email)}</small>`,
+    ins.filter(i => i.uid === u.id && edDe[i.editionId]).map(i => esc(`${edDe[i.editionId].courseName} · ${edDe[i.editionId].name}`) + ' ' + boton('quitar', 'Quitar', i.id, 'sec')).join('<br>'),
+    boton('reenviar', 'Reenviar acceso', u.email, 'sec')]);
+  pintar(menu() + `<h1>Alumnos</h1><input id="correo" type="email" placeholder="Correo"><input id="nombre" placeholder="Nombre completo (saldrá en el certificado)">
+    <select id="ed">${eds.map(e => `<option value="${esc(e.id)}">${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>${boton('inscribir', 'Inscribir')}<br><br>${tabla(['Alumno', 'Cursos', 'Acceso'], filas)}`, {
+    ...nav(),
+    inscribir: async () => {
+      const ed = edDe[val('ed')];
+      if (!ed) throw new Error('Primero crea una edición.');
+      const uid = await registrar(val('correo').toLowerCase(), val('nombre'), 'alumno');
+      await db.set(`enrollments/${ed.id}_${uid}`, { uid, editionId: ed.id, courseId: ed.courseId, certManual: false });
+      await db.set(`access/${ed.courseId}_${uid}`, { uid, courseId: ed.courseId });
+      adminAlumnos();
+    },
+    reenviar: async c => { await auth.reset(c); alert('Correo enviado.'); },
+    quitar: async id => {
+      if (!confirm('¿Retirar este curso al alumno?')) return;
+      const i = ins.find(x => x.id === id);
+      await db.del('enrollments/' + id);
+      if (!ins.some(x => x.id !== id && x.uid === i.uid && x.courseId === i.courseId)) await db.del(`access/${i.courseId}_${i.uid}`);
+      adminAlumnos();
+    }
+  });
+  $('#correo').addEventListener('change', () => { const u = users.find(x => x.email === val('correo').toLowerCase()); if (u) $('#nombre').value = u.name; });
+}
+
+async function reportes(edId) {
+  const eds = await db.list('editions');
+  const ed = eds.find(e => e.id === edId) || eds[0];
+  if (!ed) return pintar(menu() + '<p>Aún no hay ediciones.</p>', nav());
+  const [ins, users, ses, mat, exs, tas, baj, ent] = await Promise.all([
+    db.list('enrollments', 'editionId', ed.id), db.list('users'), db.list(`editions/${ed.id}/sessions`),
+    db.list('materials', 'courseId', ed.courseId), db.list('exams', 'courseId', ed.courseId), db.list('tasks', 'courseId', ed.courseId),
+    db.list('downloads', 'editionId', ed.id), db.list('submissions', 'editionId', ed.id)]);
+  const datos = ins.map(i => {
+    const u = users.find(x => x.id === i.uid) || { name: '?' };
+    const bajo = new Set(baj.filter(b => b.uid === i.uid).map(b => b.itemId));
+    const notas = [...exs, ...tas].map(x => ent.find(s => s.uid === i.uid && s.itemId === x.id)?.grade);
+    const nv = ses.filter(s => bajo.has(s.id)).length, nm = mat.filter(m => bajo.has(m.id)).length;
+    const ok = i.certManual || (ses.length > 0 && nv === ses.length && nm === mat.length && notas.every(n => n != null && n >= NOTA_MIN));
+    return { id: i.id, fila: [u.name, u.ingreso ? 'Sí' : 'No', `${nv} de ${ses.length}`, `${nm} de ${mat.length}`, notas.map(n => n ?? '-').join(' / ') || '-', ok ? 'Habilitado' : 'Pendiente'], ok };
+  });
+  const cab = ['Alumno', 'Ingresó', 'Videos', 'Material', 'Notas', 'Certificado'];
+  pintar(menu() + `<h1>Reportes</h1><select id="ed">${eds.map(e => `<option value="${esc(e.id)}" ${e.id === ed.id ? 'selected' : ''}>${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>
+    ${tabla(cab, datos.map(d => [...d.fila.slice(0, 5).map(esc), d.ok ? 'Habilitado' : boton('habilitar', 'Pendiente', d.id, 'sec')]))}<br>${boton('csv', 'Descargar reporte')}`, {
+    ...nav(),
+    habilitar: async id => { if (confirm('¿Habilitar el certificado a mano?')) { await db.update('enrollments/' + id, { certManual: true }); reportes(ed.id); } },
+    csv: () => {
+      const celda = v => '"' + String(v).replace(/^[=+\-@](?=.)/, "'$&").replace(/"/g, '""') + '"';
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\ufeff' + [cab, ...datos.map(d => d.fila)].map(f => f.map(celda).join(';')).join('\r\n')], { type: 'text/csv' }));
+      a.download = `Reporte ${ed.name}.csv`; a.click();
+    }
+  });
+  $('#ed').addEventListener('change', () => reportes($('#ed').value));
+}
+
+// ---------- instructor y revisión ----------
+async function instructorInicio() {
+  const eds = await db.list('editions', 'instructorId', yo.uid);
+  pintar('<h1>Mis ediciones</h1>' + (eds.map(e => card(`${e.courseName} · ${e.name}`, boton('revisar', 'Revisar entregas', e.id) + ' ' + boton('examen', 'Nuevo examen', e.courseId, 'sec'))).join('') || '<p>Sin ediciones asignadas.</p>'), {
+    revisar: id => revisar(id, instructorInicio),
+    examen: courseId => nuevoExamen(courseId, instructorInicio)
+  });
+}
+
+async function revisar(edId, volver) {
+  const ed = await db.get('editions/' + edId);
+  const [ent, exs, tas, ins] = await Promise.all([db.list('submissions', 'editionId', edId), db.list('exams', 'courseId', ed.courseId), db.list('tasks', 'courseId', ed.courseId), db.list('enrollments', 'editionId', edId)]);
+  for (const s of ent.filter(s => s.clase === 'examen' && s.grade == null)) {
+    const clave = await db.get('examKeys/' + s.itemId);
+    if (!clave) continue;
+    s.grade = Math.round(20 * clave.correctas.filter((c, i) => s.respuestas[i] === c).length / clave.correctas.length);
+    await db.update('submissions/' + s.id, { grade: s.grade });
+  }
+  const nombres = {};
+  for (const i of ins) nombres[i.uid] = (await db.get('users/' + i.uid))?.name;
+  const titulo = id => [...exs, ...tas].find(x => x.id === id)?.title || 'Eliminado';
+  pintar(`<nav>${boton('volver', 'Volver', '', 'sec')}</nav><h1>Entregas · ${esc(ed.name)}</h1>` + (ent.map((s, n) => card(
+    `${nombres[s.uid] || 'Alumno'} · ${titulo(s.itemId)}`,
+    s.clase === 'examen' ? esc('Nota ' + s.grade) : boton('ver', 'Ver archivo', s.id, 'sec'),
+    s.clase === 'tarea' && s.grade != null ? 'Nota ' + s.grade : '') +
+    (s.clase === 'tarea' ? `<input id="n${n}" type="number" min="0" max="20" placeholder="Nota (0 a 20)" value="${esc(s.grade)}"><input id="c${n}" placeholder="Comentario" value="${esc(s.comment)}">${boton('nota', 'Guardar nota', n)}` : '')).join('') || '<p>Aún no hay entregas.</p>'), {
+    volver,
+    ver: id => bajarArchivo('submissions/' + id),
+    nota: async n => {
+      const g = Number(val('n' + n));
+      if (val('n' + n) === '' || g < 0 || g > 20) throw new Error('La nota va de 0 a 20.');
+      await db.update('submissions/' + ent[n].id, { grade: g, comment: val('c' + n) });
+      revisar(edId, volver);
+    }
+  });
+}
