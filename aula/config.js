@@ -8,3 +8,6 @@ export const firebaseConfig = {
   messagingSenderId: "720733291700",
   appId: "1:720733291700:web:44927d1d948815988b03e1"
 };
+
+// Direccion del programa que envia el correo de bienvenida (carpeta correo/). Vacio = no envia.
+export const correoWorker = '';

@@ -60,6 +60,7 @@ if (demo) {
     onChange: cb => U.onAuthStateChanged(a, cb),
     signIn: (e, p) => U.signInWithEmailAndPassword(a, e, p).catch(() => { throw new Error('Correo o clave incorrectos.'); }),
     signOut: () => U.signOut(a),
+    token: () => a.currentUser.getIdToken(),
     reset: e => U.sendPasswordResetEmail(a, e),
     // Segunda instancia para no cerrar la sesion del administrador al crear la cuenta del alumno.
     async createAccount(email) {

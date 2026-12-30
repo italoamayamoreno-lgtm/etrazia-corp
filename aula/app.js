@@ -1,4 +1,5 @@
 import { db, auth, demo } from './datos.js';
+import { correoWorker } from './config.js';
 import { infoCurso, ayuda } from './curso.js';
 
 const LIMITE = 5 * 1024 * 1024, LIMITE_MATERIAL = 25 * 1024 * 1024, PARTE = 700 * 1024, NOTA_MIN = 14, EMPRESA = 'etrazia';
@@ -592,11 +593,24 @@ async function registrar(correo, nombre, rol) {
   return uid;
 }
 
+// Pide al Worker el correo de bienvenida. Si falla, la inscripcion queda hecha igual.
+async function bienvenida(editionId, uid) {
+  if (!correoWorker || demo) return;
+  try {
+    const r = await fetch(correoWorker, { method: 'POST', headers: { Authorization: 'Bearer ' + await auth.token(), 'Content-Type': 'application/json' }, body: JSON.stringify({ editionId, uid }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error);
+    alert((j.repetido ? 'La bienvenida ya se envió hace unos minutos a ' : 'Bienvenida enviada a ') + j.correo);
+  } catch (e) {
+    alert('El alumno quedó inscrito, pero no salió el correo de bienvenida: ' + e.message);
+  }
+}
+
 async function adminAlumnos() {
   const [eds, users, ins] = await Promise.all([db.list('editions'), db.list('users', 'role', 'alumno'), db.list('enrollments')]);
   const edDe = Object.fromEntries(eds.map(e => [e.id, e]));
   const filas = users.map(u => [esc(u.name) + `<small>${esc(u.email)}</small>`,
-    ins.filter(i => i.uid === u.id && edDe[i.editionId]).map(i => esc(`${edDe[i.editionId].courseName} · ${edDe[i.editionId].name}`) + ' ' + boton('quitar', 'Quitar', i.id, 'sec')).join('<br>'),
+    ins.filter(i => i.uid === u.id && edDe[i.editionId]).map(i => esc(`${edDe[i.editionId].courseName} · ${edDe[i.editionId].name}`) + ' ' + boton('quitar', 'Quitar', i.id, 'sec') + (correoWorker ? ' ' + boton('saludar', 'Enviar bienvenida', i.id, 'sec') : '')).join('<br>'),
     boton('reenviar', 'Reenviar acceso', u.email, 'sec')]);
   panel('Alumnos', 'Inscribe y gestiona los accesos.', bloque('Inscribir alumno', `<input id="correo" type="email" placeholder="Correo"><input id="nombre" placeholder="Nombre completo (saldrá en el certificado)">
     <select id="ed">${eds.map(e => `<option value="${esc(e.id)}">${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>${boton('inscribir', 'Inscribir')}`) + bloque('Inscritos', tabla(['Alumno', 'Cursos', 'Acceso'], filas)), {
@@ -607,8 +621,10 @@ async function adminAlumnos() {
       const uid = await registrar(val('correo').toLowerCase(), val('nombre'), 'alumno');
       await db.set(`enrollments/${ed.id}_${uid}`, { uid, editionId: ed.id, courseId: ed.courseId, certManual: false });
       await db.set(`access/${ed.courseId}_${uid}`, { uid, courseId: ed.courseId });
+      await bienvenida(ed.id, uid);
       adminAlumnos();
     },
+    saludar: async id => { const i = ins.find(x => x.id === id); await bienvenida(i.editionId, i.uid); },
     reenviar: async c => { await auth.reset(c); alert('Correo enviado.'); },
     quitar: async id => {
       if (!confirm('¿Retirar este curso al alumno?')) return;
