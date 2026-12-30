@@ -334,6 +334,62 @@ const bloque = (titulo, cuerpo) => `<section class="bloque"><h2>${esc(titulo)}</
 const cifras = lista => `<div class="cifras">${lista.map(([n, t]) => `<div><b>${n}</b><small>${t}</small></div>`).join('')}</div>`;
 const nav = () => ({ mCursos: adminCursos, mAlumnos: adminAlumnos, mReportes: () => reportes() });
 
+// ---------- carga de la carpeta con todos los cursos ----------
+const llano = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[_\s-]+/g, ' ').trim();
+const tituloArchivo = n => n.replace(/\.[^.]+$/, '').replace(/[ _-]*V\d{5,6}[A-Z]?([ _-]*SP)?$/i, '').replace(/_/g, ' ').trim();
+// El examen de muestra trae las respuestas: nunca se marca solo.
+const paraAlumno = n => /material|manual|syllabus|silabo|condiciones/.test(llano(n)) && !/sample|muestra|respuesta|answer/.test(llano(n));
+const buscarCurso = (cursos, nombre) => cursos.find(c => llano(c.name) === llano(nombre));
+function agruparCarpeta(archivos, cursos) {
+  const utiles = [...archivos].filter(f => /\.(pdf|docx?|pptx?)$/i.test(f.name) && !/^[.~]/.test(f.name));
+  // Con una subcarpeta por curso, el nombre es el segundo tramo; si eligió un solo curso, es el primero.
+  const hondo = utiles.some(f => f.webkitRelativePath.split('/').length > 2);
+  const grupos = new Map();
+  for (const f of utiles) {
+    const tramos = f.webkitRelativePath.split('/');
+    if (hondo && tramos.length < 3) continue;
+    const carpeta = tramos[hondo ? 1 : 0];
+    if (!grupos.has(carpeta)) grupos.set(carpeta, []);
+    grupos.get(carpeta).push(f);
+  }
+  return [...grupos].sort((a, b) => a[0].localeCompare(b[0])).map(([carpeta, files]) => {
+    const igual = buscarCurso(cursos, carpeta) || cursos.filter(c => !llano(c.name).startsWith('prueba') && llano(carpeta).includes(llano(c.name))).sort((a, b) => b.name.length - a.name.length)[0];
+    return { nombre: igual?.name || carpeta.replace(/_/g, ' ').trim(), existe: !!igual, files };
+  });
+}
+function vistaPrevia(grupos) {
+  return grupos.map((g, i) => `<fieldset class="grupo"><label>Curso ${g.existe ? '(ya existe)' : '(se creará)'}<input class="g-nombre" data-g="${i}" value="${esc(g.nombre)}"></label>
+    ${g.files.map((f, j) => {
+      const grande = f.size > LIMITE_MATERIAL;
+      return `<label class="fila-arch"><input type="checkbox" data-f="${i}-${j}" ${!grande && paraAlumno(f.name) ? 'checked' : ''} ${grande ? 'disabled' : ''}><span>${esc(f.name)} <small>${(f.size / 1048576).toFixed(1)} MB${grande ? ' · supera 25 MB' : ''}</small></span></label>`;
+    }).join('')}</fieldset>`).join('');
+}
+async function subirCarpeta(grupos, aviso) {
+  const elegidos = grupos.flatMap((g, i) => g.files.map((f, j) => ({ f, i })).filter((x, j) => $(`[data-f="${i}-${j}"]`).checked));
+  if (!elegidos.length) throw new Error('Marca al menos un archivo.');
+  const nombres = grupos.map((g, i) => $(`[data-g="${i}"]`).value.trim());
+  if (elegidos.some(x => !nombres[x.i])) throw new Error('Falta el nombre de un curso.');
+  const cursos = await db.list('courses'), fallos = [];
+  let subidos = 0, repetidos = 0, nuevos = 0, n = 0;
+  for (const { f, i } of elegidos) {
+    aviso(`Subiendo ${++n} de ${elegidos.length}: ${f.name}. No cierres esta página.`);
+    try {
+      let curso = buscarCurso(cursos, nombres[i]);
+      if (!curso) {
+        curso = { id: nuevoId(), name: nombres[i] };
+        await db.set('courses/' + curso.id, { name: curso.name, companyId: EMPRESA });
+        cursos.push(curso); nuevos++;
+      }
+      const previo = (await db.list('materials', 'courseId', curso.id)).find(m => m.archivo === f.name);
+      // Si una carga anterior quedó a medias, falta su última parte y se vuelve a subir.
+      if (previo && await db.get(`materials/${previo.id}/parts/${previo.partes - 1}`)) { repetidos++; continue; }
+      await guardarArchivo('materials/' + (previo?.id || nuevoId()), f, { courseId: curso.id, nombre: tituloArchivo(f.name), companyId: EMPRESA }, LIMITE_MATERIAL);
+      subidos++;
+    } catch (e) { fallos.push(`${f.name} (${e.message})`); }
+  }
+  return `Listo: ${subidos} archivos subidos, ${nuevos} cursos nuevos${repetidos ? `, ${repetidos} que ya estaban` : ''}.${fallos.length ? ' No subieron: ' + fallos.join('; ') : ''}`;
+}
+
 async function adminCursos() {
   const [cursos, eds, alumnos] = await Promise.all([db.list('courses'), db.list('editions'), db.list('users', 'role', 'alumno')]);
   const tarjeta = c => {
@@ -341,12 +397,19 @@ async function adminCursos() {
     return `<article class="ficha">${info.portada ? `<img src="${info.portada}" alt="">` : '<div class="sin-portada"></div>'}<div><h3>${esc(c.name)}</h3><small>${n} ${n === 1 ? 'edición' : 'ediciones'}</small>
       <p class="botones">${boton('editar', 'Editar material', c.id)}${boton('nuevaEd', 'Nueva edición', c.id, 'sec')}</p></div></article>`;
   };
+  let grupos = [];
   panel('Tus cursos', 'Material, ediciones y alumnos de Etrazia Academy.',
     cifras([[cursos.length, 'Cursos'], [eds.length, 'Ediciones'], [alumnos.length, 'Alumnos']]) +
+    bloque('Cargar carpeta de cursos', `<p class="nota">Elige tu carpeta principal, con una subcarpeta por curso. Antes de subir verás la lista.</p>
+      <input type="file" id="carpeta" webkitdirectory multiple><div id="previa"></div><p id="hecho" class="estado ok"></p>`) +
     `<h2>Cursos</h2><div class="rejilla">${cursos.map(tarjeta).join('') || '<p class="vacio">Aún no hay cursos.</p>'}</div>
     <h2>Ediciones</h2>${eds.sort((a, b) => a.start - b.start).map(e => card(`${e.courseName} · ${e.name}`, boton('abrir', 'Abrir', e.id), 'Inicia el ' + fecha(e.start))).join('') || '<p class="vacio">Sin ediciones.</p>'}
     ${bloque('Nuevo curso', `<input id="curso" placeholder="Nombre del curso">${boton('crear', 'Nuevo curso')}`)}`, {
     ...nav(), editar: materialCurso, abrir: edicion,
+    subirTodo: async () => {
+      const resumen = await subirCarpeta(grupos, t => { $('#hecho').textContent = t; });
+      await adminCursos(); $('#hecho').textContent = resumen;
+    },
     crear: async () => {
       if (!val('curso')) throw new Error('Escribe el nombre.');
       await db.set('courses/' + nuevoId(), { name: val('curso'), companyId: EMPRESA }); adminCursos();
@@ -362,6 +425,11 @@ async function adminCursos() {
       });
     }
   });
+  $('#carpeta').onchange = e => {
+    grupos = agruparCarpeta(e.target.files, cursos);
+    $('#previa').innerHTML = grupos.length ? vistaPrevia(grupos) + boton('subirTodo', 'Subir lo marcado') : '<p class="vacio">No encontré archivos PDF, Word o PowerPoint.</p>';
+    $('#hecho').textContent = '';
+  };
 }
 
 async function materialCurso(courseId) {

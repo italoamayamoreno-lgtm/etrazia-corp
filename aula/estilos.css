@@ -107,3 +107,7 @@ main:has(.portada)+footer{margin-top:0}
 .ficha>img,.ficha>.sin-portada{width:100%;aspect-ratio:16/9;height:auto;object-fit:contain;background:var(--navy)}
 .ficha>div:last-child{padding:14px 16px}.ficha h3{font:800 17px Montserrat,sans-serif;color:var(--navy)}
 .ficha .botones{margin:12px 0 0}
+
+.grupo{border:1px solid var(--borde);border-radius:10px;padding:12px 14px;margin:12px 0;min-width:0}
+.grupo label{display:block;font-size:13px}.grupo .fila-arch{display:flex;align-items:flex-start;gap:8px;margin:10px 0;line-height:1.4}
+.grupo .fila-arch input{width:auto;flex:none;margin:2px 0 0;padding:0}.grupo .fila-arch span{min-width:0;overflow-wrap:anywhere}
