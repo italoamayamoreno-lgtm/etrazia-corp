@@ -3,7 +3,7 @@
 // Almacen KV enlazado con el nombre CORREO.
 const PROYECTO = 'etrazia-aula';
 const DE = 'contacto@etrazia.com';
-const AULA = 'https://italoamayamoreno-lgtm.github.io/aula-prueba/';
+const AULA = 'https://etrazia.com/aula/';
 const ORIGENES = ['https://italoamayamoreno-lgtm.github.io', 'https://etrazia.com', 'https://www.etrazia.com'];
 const CUENTAS = 'https://accounts.zoho.com/oauth/v2/token';
 const API = 'https://mail.zoho.com/api/accounts';
