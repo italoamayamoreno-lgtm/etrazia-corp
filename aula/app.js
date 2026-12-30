@@ -1,7 +1,7 @@
 import { db, auth, demo } from './datos.js';
 import { infoCurso, ayuda } from './curso.js';
 
-const LIMITE = 5 * 1024 * 1024, PARTE = 700 * 1024, NOTA_MIN = 14, EMPRESA = 'etrazia';
+const LIMITE = 5 * 1024 * 1024, LIMITE_MATERIAL = 25 * 1024 * 1024, PARTE = 700 * 1024, NOTA_MIN = 14, EMPRESA = 'etrazia';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const val = id => $('#' + id).value.trim();
@@ -46,8 +46,8 @@ function descargaDirecta(enlace) {
   const m = enlace.match(/^https:\/\/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=download&)?id=)([\w-]+)/);
   return m ? `https://drive.google.com/uc?export=download&id=${m[1]}` : enlace;
 }
-async function guardarArchivo(ruta, file, extra) {
-  if (file.size > LIMITE) throw new Error('El archivo supera 5 MB. Usa un enlace de Drive.');
+async function guardarArchivo(ruta, file, extra, limite = LIMITE) {
+  if (file.size > limite) throw new Error(`El archivo supera ${limite / 1048576} MB. Usa un enlace de Drive.`);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const partes = Math.ceil(bytes.length / PARTE);
   // Primero el documento principal: las reglas de las partes lo consultan.
@@ -358,7 +358,7 @@ async function materialCurso(courseId) {
     subir: async () => {
       const file = $('#archivo').files[0], enlace = val('enlace'), id = nuevoId();
       const nombre = val('nombre') || file?.name;
-      if (file) await guardarArchivo('materials/' + id, file, { courseId, nombre, companyId: EMPRESA });
+      if (file) await guardarArchivo('materials/' + id, file, { courseId, nombre, companyId: EMPRESA }, LIMITE_MATERIAL);
       else if (soloWeb(enlace) && nombre) await db.set('materials/' + id, { courseId, nombre, enlace, companyId: EMPRESA });
       else throw new Error('Elige un archivo, o pega un enlace con https:// y ponle nombre.');
       materialCurso(courseId);
