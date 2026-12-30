@@ -1,4 +1,5 @@
 import { db, auth, demo } from './datos.js';
+import { infoCurso, ayuda } from './curso.js';
 
 const LIMITE = 5 * 1024 * 1024, PARTE = 700 * 1024, NOTA_MIN = 14, EMPRESA = 'etrazia';
 const $ = s => document.querySelector(s);
@@ -11,10 +12,14 @@ const soloWeb = u => /^https:\/\//i.test(u);
 let yo = null, acciones = {};
 
 // ---------- utilidades de pantalla ----------
-function pintar(html, mapa = {}) {
+function pintar(html, mapa = {}, ancho = false) {
   acciones = mapa;
-  $('#vista').innerHTML = (demo ? '<p class="aviso">Modo demostración: los datos quedan solo en este navegador.</p>' : '') + html;
+  $('#vista').className = ancho ? '' : 'caja';
+  $('#vista').innerHTML = (demo ? '<p class="aviso demo">Modo demostración: los datos quedan solo en este navegador.</p>' : '') + html;
+  window.scrollTo(0, 0);
 }
+const banda = (antetitulo, titulo, texto = '', derecha = '') =>
+  `<section class="banda"><div class="caja fila"><div><p class="ante">${esc(antetitulo)}</p><h1>${esc(titulo)}</h1>${texto ? `<p class="suave">${esc(texto)}</p>` : ''}</div>${derecha}</div></section>`;
 const boton = (accion, texto, arg = '', clase = '', off = false) =>
   `<button class="${clase}" data-a="${accion}" data-x="${esc(arg)}" ${off ? 'disabled' : ''}>${esc(texto)}</button>`;
 const card = (titulo, derecha = '', sub = '') =>
@@ -28,9 +33,10 @@ document.addEventListener('click', async e => {
   const fn = b.dataset.a === 'salir' ? () => auth.signOut() : acciones[b.dataset.a];
   if (!fn) return;
   b.disabled = true;
+  b.classList.add('cargando');
   try { await fn(b.dataset.x); }
   catch (err) { console.error(err); alert(err.message || 'No se pudo completar.'); }
-  finally { b.disabled = false; }
+  finally { b.disabled = false; b.classList.remove('cargando'); }
 });
 
 // ---------- archivos en partes ----------
@@ -55,19 +61,31 @@ async function bajarArchivo(ruta) {
 
 // ---------- ingreso ----------
 function ingreso(msg = '') {
-  $('#quien').innerHTML = '';
-  pintar(`<div class="acceso"><h1>Ingresa a tu aula</h1>${msg ? `<p class="aviso">${esc(msg)}</p>` : ''}
-    <input id="correo" type="email" placeholder="Correo" autocomplete="username">
-    <input id="clave" type="password" placeholder="Clave" autocomplete="current-password">
-    ${boton('entrar', 'Ingresar')} ${boton('olvide', 'Olvidé mi clave', '', 'sec')}
-    ${demo ? '<small>Demostración: admin@demo.pe / demo123</small>' : ''}</div>`, {
+  $('#quien').innerHTML = `<a href="mailto:${ayuda}">Ayuda</a>`;
+  const enviarClave = async () => {
+    if (!val('correo')) throw new Error('Escribe tu correo y vuelve a presionar.');
+    await auth.reset(val('correo').toLowerCase());
+    alert('Si el correo está registrado, recibirás un mensaje para crear tu clave. Revisa también Spam.');
+  };
+  pintar(`<section class="portada"><div class="caja portada-grid">
+    <div class="lema"><p><span class="chip">Etrazia Academy</span><span class="chip">Certificación internacional</span></p>
+      <h1>Aquí empieza tu<br>siguiente nivel.<br><em>Escala para trascender.</em></h1>
+      <p class="suave">Tu aula: clases en vivo, grabaciones, material y certificado en un solo lugar.</p>
+      <div class="sello"><img src="sello.png" alt="Authorized Training Partner"><p><b>Authorized Training Partner</b><br>2026 | 2027</p></div></div>
+    <form class="acceso" onsubmit="return false"><h2>Ingresa a tu aula</h2><p class="nota">Usa el correo con el que te inscribiste.</p>
+      ${msg ? `<p class="aviso">${esc(msg)}</p>` : ''}
+      <input id="correo" type="email" placeholder="Correo" autocomplete="username">
+      <input id="clave" type="password" placeholder="Clave" autocomplete="current-password">
+      ${boton('entrar', 'Ingresar', '', 'cta ancho')}
+      ${boton('primera', 'Es mi primera vez: crear clave', '', 'sec ancho')}
+      ${boton('olvide', 'Olvidé mi clave', '', 'enlace ancho')}
+      ${demo ? '<small>Demostración: admin@demo.pe / demo123</small>' : ''}</form>
+  </div></section>`, {
     entrar: () => auth.signIn(val('correo').toLowerCase(), val('clave')),
-    olvide: async () => {
-      if (!val('correo')) throw new Error('Escribe tu correo.');
-      await auth.reset(val('correo').toLowerCase());
-      alert('Si el correo está registrado, recibirás un mensaje para crear tu clave.');
-    }
-  });
+    primera: enviarClave,
+    olvide: enviarClave
+  }, true);
+  $('#clave').addEventListener('keydown', e => { if (e.key === 'Enter') $('[data-a=entrar]').click(); });
 }
 auth.onChange(async u => {
   if (!u) { yo = null; return ingreso(); }
@@ -75,20 +93,32 @@ auth.onChange(async u => {
   if (!perfil) { await auth.signOut(); return ingreso('Tu correo no tiene acceso todavía.'); }
   yo = { uid: u.uid, ...perfil };
   if (yo.role === 'alumno' && !yo.ingreso) await db.update('users/' + yo.uid, { ingreso: true });
-  $('#quien').innerHTML = `${esc(yo.name)} &nbsp; ${boton('salir', 'Salir', '', 'sec')}`;
+  $('#quien').innerHTML = `<a href="mailto:${ayuda}">Ayuda</a><span>${esc(yo.name)}</span>${boton('salir', 'Salir', '', 'sec')}`;
   yo.role === 'admin' ? adminCursos() : yo.role === 'instructor' ? instructorInicio() : misCursos();
 });
 
 // ---------- alumno ----------
 async function misCursos() {
   const ins = await db.list('enrollments', 'uid', yo.uid);
-  const filas = [];
+  const tarjetas = [];
   for (const i of ins) {
-    const ed = await db.get('editions/' + i.editionId);
-    if (ed) filas.push(card(`${ed.courseName} · ${ed.name}`, boton('entrar', 'Entrar', i.id), 'Inicia el ' + fecha(ed.start)));
+    const d = await datosAlumno(i.id), info = infoCurso(d.ed.courseName);
+    const hechos = d.requisitos.filter(r => r[1]).length, total = d.requisitos.length;
+    tarjetas.push(`<article class="curso">${info.portada ? `<img src="${info.portada}" alt="">` : '<div class="sin-portada"></div>'}
+      <div class="curso-txt"><p class="ante">En vivo · ${esc(d.ed.name)}</p><h2>${esc(d.ed.courseName)}</h2><p>Inicia el ${fecha(d.ed.start)}</p>
+      ${progreso(hechos, total)}<p>${boton('entrar', 'Entrar al curso', i.id, 'cta')}</p></div>
+      ${claseViva(d.ed)}</article>`);
   }
-  pintar('<h1>Mis cursos</h1>' + (filas.join('') || '<p>Aún no tienes cursos asignados.</p>'), { entrar: aula });
+  pintar(banda('Bienvenido a Etrazia Academy', `Hola, ${yo.name.split(' ')[0]}`, 'Aquí están tus cursos y tu avance.', '<img class="sello-banda" src="sello.png" alt="">') +
+    `<div class="caja">${tarjetas.join('') || '<p>Aún no tienes cursos asignados.</p>'}
+    <h2>Tu ruta hasta el certificado</h2><div class="pasos">${[['Participa', 'En las clases en vivo o mira la grabación.'], ['Descarga', 'El material y los videos de cada sesión.'], ['Certifícate', 'Descarga tu certificado de finalización.']]
+      .map(([a, t], n) => `<div class="paso"><span>0${n + 1}</span><b>${a}</b><small>${t}</small></div>`).join('')}</div></div>`,
+    { entrar: aula }, true);
 }
+const progreso = (hechos, total) =>
+  `<div class="barra"><i style="width:${total ? Math.round(100 * hechos / total) : 0}%"></i></div><small>${total ? `Avance: ${hechos} de ${total} completados` : 'Tu avance aparecerá con la primera clase'}</small>`;
+const claseViva = ed => `<aside class="viva"><b>Clases en vivo</b><p>${esc(ed.horario || 'Horario por confirmar')}</p>${ed.zoom && soloWeb(ed.zoom)
+  ? `<a class="btn sec" href="${esc(ed.zoom)}" target="_blank" rel="noopener">Unirme por Zoom</a>` : '<small>El enlace aparecerá aquí.</small>'}</aside>`;
 
 async function datosAlumno(insId) {
   const ins = await db.get('enrollments/' + insId);
@@ -117,19 +147,27 @@ async function datosAlumno(insId) {
 const anotar = (ed, itemId) => db.set(`downloads/${ed.id}_${yo.uid}_${itemId}`, { uid: yo.uid, editionId: ed.id, itemId, cuando: hoy() });
 
 async function aula(insId) {
-  const d = await datosAlumno(insId), { ed } = d;
+  const d = await datosAlumno(insId), { ed } = d, info = infoCurso(ed.courseName);
+  const item = (titulo, sub, derecha, n = '') => `<div class="item">${n ? `<span class="num">${n}</span>` : ''}<div><b>${esc(titulo)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${derecha}</div>`;
   const sesiones = d.sesiones.map(s => {
     const vigente = hoy() < s.vence;
-    return card(s.title, boton('video', vigente ? 'Descargar video' : 'Ya no disponible', s.id, '', !vigente),
-      vigente ? `Disponible hasta el ${fecha(s.vence)}${s.codigo ? ' · Código: ' + s.codigo : ''}` : '');
+    return item(s.title, vigente ? `Disponible hasta el ${fecha(s.vence)}${s.codigo ? ' · Código: ' + s.codigo : ''}` : '',
+      boton('video', vigente ? 'Descargar video' : 'Ya no disponible', s.id, '', !vigente));
   }).join('');
-  pintar(`<nav>${boton('volver', 'Mis cursos', '', 'sec')}</nav><h1>${esc(ed.courseName)} · ${esc(ed.name)}</h1>
-    <h2>Clases grabadas</h2>${sesiones || '<p>Aún no hay grabaciones.</p>'}
-    <h2>Material</h2>${d.material.map(m => card(m.nombre, boton('material', 'Descargar', m.id))).join('') || '<p>Sin material.</p>'}
+  const lado = [claseViva(ed),
+    info.logros.length ? `<div class="panel"><b>Lo que lograrás</b><ul>${info.logros.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '',
+    info.docente ? `<div class="panel"><b>Tu docente</b><p>${esc(info.docente.nombre)}</p><small>${esc(info.docente.resena)}</small></div>` : '',
+    `<div class="panel"><b>Tu certificado</b>${progreso(d.requisitos.filter(r => r[1]).length, d.requisitos.length)}<p>${boton('avance', 'Ver mi avance', '', 'sec')}</p></div>`].join('');
+  pintar(banda(`${ed.courseName} · ${ed.name}`, info.lema || ed.courseName, info.modulos.length ? `${info.modulos.length} módulos · clases en vivo y grabadas` : '',
+      info.portada ? `<img class="portada-mini" src="${info.portada}" alt="">` : '') +
+    `<div class="caja">${boton('volver', 'Volver a mis cursos', '', 'enlace')}<div class="dos"><div>
+    <h2>Clases grabadas</h2>${sesiones || '<p class="vacio">Las grabaciones aparecen aquí después de cada clase.</p>'}
+    <h2>Material del curso</h2>${d.material.map(m => item(m.nombre, '', boton('material', 'Descargar', m.id, 'sec'))).join('') || '<p class="vacio">Sin material todavía.</p>'}
     ${d.examenes.length + d.tareas.length ? '<h2>Evaluaciones</h2>' : ''}
-    ${d.examenes.map(x => card(x.title, d.ent[x.id] ? esc(d.ent[x.id].grade != null ? 'Nota ' + d.ent[x.id].grade : 'Enviado') : boton('rendir', 'Rendir', x.id, 'sec'))).join('')}
-    ${d.tareas.map(x => card(x.title, d.ent[x.id]?.grade != null ? esc('Nota ' + d.ent[x.id].grade) : boton('tarea', d.ent[x.id] ? 'Reemplazar' : 'Entregar', x.id, 'sec'), d.ent[x.id]?.comment || '')).join('')}
-    <h2>Certificado</h2>${card('Certificado', boton('avance', 'Ver mi avance', '', 'sec'))}`, {
+    ${d.examenes.map(x => item(x.title, '', d.ent[x.id] ? `<span>${esc(d.ent[x.id].grade != null ? 'Nota ' + d.ent[x.id].grade : 'Enviado')}</span>` : boton('rendir', 'Rendir', x.id, 'sec'))).join('')}
+    ${d.tareas.map(x => item(x.title, d.ent[x.id]?.comment || '', d.ent[x.id]?.grade != null ? `<span>${esc('Nota ' + d.ent[x.id].grade)}</span>` : boton('tarea', d.ent[x.id] ? 'Reemplazar' : 'Entregar', x.id, 'sec'))).join('')}
+    ${info.modulos.length ? '<h2>Temario</h2>' : ''}${info.modulos.map(([a, t], n) => item(a, t, '', '0' + (n + 1))).join('')}
+    </div><div>${lado}</div></div></div>`, {
     volver: misCursos,
     video: async id => {
       const s = d.sesiones.find(x => x.id === id);
@@ -140,7 +178,7 @@ async function aula(insId) {
     rendir: id => rendir(insId, ed, d.examenes.find(x => x.id === id)),
     tarea: id => entregar(insId, ed, d.tareas.find(x => x.id === id)),
     avance: () => avance(insId)
-  });
+  }, true);
 }
 
 function rendir(insId, ed, ex) {
@@ -177,27 +215,40 @@ function entregar(insId, ed, t) {
 
 async function avance(insId) {
   const d = await datosAlumno(insId);
-  pintar(`<h1>${esc(d.ed.courseName)} · Mi avance</h1>${tabla(['Requisito', 'Estado'], d.requisitos.map(r => [esc(r[0]), esc(r[2])]))}
-    <br><nav>${boton('cert', 'Descargar certificado', '', '', !d.listo)}${boton('volver', 'Volver al curso', '', 'sec')}</nav>`, {
+  pintar(banda(d.ed.courseName, 'Mi avance', d.listo ? 'Tu certificado está listo.' : 'Completa lo pendiente para habilitar tu certificado.') +
+    `<div class="caja">${tabla(['Requisito', 'Estado'], d.requisitos.map(r => [esc(r[0]), `<span class="estado ${r[1] ? 'ok' : ''}">${esc(r[2])}</span>`]))}
+    <br><nav>${boton('cert', 'Descargar certificado', '', 'cta', !d.listo)}${boton('volver', 'Volver al curso', '', 'sec')}</nav></div>`, {
     volver: () => aula(insId),
     cert: () => certificado(yo.name, d.ed)
-  });
+  }, true);
 }
 
 async function certificado(nombre, ed) {
-  const logo = new Uint8Array(await (await fetch('logo.png')).arrayBuffer());
+  const imagen = async ruta => {
+    const blob = await (await fetch(ruta)).blob(), bmp = await createImageBitmap(blob);
+    return { datos: new Uint8Array(await blob.arrayBuffer()), alto: bmp.height / bmp.width };
+  };
+  const [marca, sello] = await Promise.all([imagen('marca.png'), imagen('sello.png')]);
   const pdf = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const linea = (t, y, tam, estilo = 'normal', color = '#1E293B') => {
     pdf.setFont('helvetica', estilo); pdf.setFontSize(tam); pdf.setTextColor(color);
-    pdf.text(t, 148.5, y, { align: 'center', maxWidth: 240 });
+    pdf.text(t, 184, y, { align: 'center', maxWidth: 200 });
   };
-  pdf.setDrawColor('#B87333'); pdf.setLineWidth(1.2); pdf.rect(10, 10, 277, 190);
-  pdf.addImage(logo, 'PNG', 108.5, 24, 80, 20); linea('CERTIFICADO', 62, 13, 'bold', '#B87333');
-  linea('Etrazia Academy certifica que', 76, 13); linea(nombre, 96, 30, 'bold', '#0B1120');
-  linea('completó el curso', 110, 13); linea(ed.courseName, 124, 20, 'bold');
-  linea(`Edición ${ed.name} · Emitido el ${fecha(hoy())}`, 136, 11, 'normal', '#64748B');
-  pdf.setDrawColor('#94A3B8'); pdf.setLineWidth(.3); pdf.line(108, 168, 189, 168);
-  linea('Italo Amaya', 175, 12, 'bold'); linea('Founder y CEO de Etrazia', 181, 11, 'normal', '#64748B');
+  pdf.setFillColor('#0B1120'); pdf.rect(0, 0, 70, 210, 'F');
+  pdf.setFillColor('#D97706'); pdf.rect(70, 0, 3, 210, 'F');
+  pdf.addImage(marca.datos, 'PNG', 13, 24, 44, 44 * marca.alto);
+  pdf.addImage(sello.datos, 'PNG', 16, 146, 38, 38 * sello.alto);
+  linea('ETRAZIA ACADEMY', 36, 11, 'bold', '#B87333');
+  linea('CERTIFICADO DE FINALIZACIÓN', 52, 26, 'bold', '#0B1120');
+  linea('Otorgado a', 72, 13);
+  linea(nombre, 91, 30, 'bold', '#D97706');
+  pdf.setDrawColor('#CBD5E1'); pdf.setLineWidth(.4); pdf.line(104, 99, 264, 99);
+  linea('por completar el programa', 112, 13); linea(ed.courseName, 124, 19, 'bold', '#0B1120');
+  const horas = infoCurso(ed.courseName).horas;
+  linea(`Edición ${ed.name}${horas ? ` · ${horas} horas` : ''} · Emitido el ${fecha(hoy())}`, 140, 11, 'normal', '#64748B');
+  pdf.setDrawColor('#1E293B'); pdf.setLineWidth(.3); pdf.line(144, 172, 224, 172);
+  linea('Italo Amaya', 179, 12, 'bold'); linea('Founder y CEO de Etrazia', 185, 11, 'normal', '#64748B');
+  linea('Escala para trascender.', 199, 9, 'italic', '#64748B');
   pdf.save('Certificado Etrazia.pdf');
 }
 
@@ -298,13 +349,18 @@ async function edicion(id) {
   const enDosMeses = new Date(); enDosMeses.setMonth(enDosMeses.getMonth() + 2);
   let editando = null;
   pintar(menu() + `<h1>${esc(ed.courseName)} · ${esc(ed.name)}</h1>
-    <h2>Sesión</h2><input id="titulo" placeholder="Título de la sesión"><input id="enlace" placeholder="Enlace de la grabación en Zoom (https://...)"><input id="codigo" placeholder="Código de acceso (si tiene)">
+    <h2>Clases en vivo</h2><input id="horario" placeholder="Días y hora, por ejemplo: martes y jueves, 7 pm" value="${esc(ed.horario)}"><input id="zoom" placeholder="Enlace de Zoom de la clase en vivo (https://...)" value="${esc(ed.zoom)}">${boton('vivo', 'Guardar clase en vivo')}
+    <h2>Sesión grabada</h2><input id="titulo" placeholder="Título de la sesión"><input id="enlace" placeholder="Enlace de la grabación en Zoom (https://...)"><input id="codigo" placeholder="Código de acceso (si tiene)">
     <small>Disponible hasta</small><input id="vence" type="date" value="${enDosMeses.toISOString().slice(0, 10)}">${boton('guardar', 'Guardar sesión')}
     <h2>Sesiones publicadas</h2>${ses.sort((a, b) => a.creado - b.creado).map(s => card(s.title, boton('editar', 'Editar', s.id, 'sec') + ' ' + boton('borrar', 'Borrar', s.id, 'sec'), 'Hasta el ' + fecha(s.vence))).join('') || '<p>Sin sesiones.</p>'}
     <h2>Instructor</h2><select id="inst"><option value="">Sin asignar</option>${inst.map(u => `<option value="${esc(u.id)}" ${u.id === ed.instructorId ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>${boton('asignar', 'Asignar')}
     <input id="iNombre" placeholder="Nombre de un instructor nuevo"><input id="iCorreo" type="email" placeholder="Su correo">${boton('altaInst', 'Registrar instructor', '', 'sec')}
     <h2>Evaluaciones</h2>${boton('revisar', 'Revisar entregas', '', 'sec')}`, {
     ...nav(),
+    vivo: async () => {
+      if (val('zoom') && !soloWeb(val('zoom'))) throw new Error('El enlace debe empezar con https://');
+      await db.update('editions/' + id, { horario: val('horario'), zoom: val('zoom') }); alert('Guardado.'); edicion(id);
+    },
     guardar: async () => {
       if (!val('titulo') || !soloWeb(val('enlace')) || !val('vence')) throw new Error('Completa título, enlace con https:// y fecha.');
       const previa = ses.find(s => s.id === editando);
