@@ -144,6 +144,8 @@ async function datosAlumno(insId) {
   for (const s of sesiones) if (hoy() < s.vence) Object.assign(s, await db.get(`editions/${ed.id}/sessions/${s.id}/secreto/video`), { id: s.id });
   const requisitos = [
     ...sesiones.map(s => [s.title, hecho.has(s.id), hecho.has(s.id) ? 'Descargado' : 'Pendiente']),
+    // Sin grabaciones todavía, se muestran como pendiente para que el avance no salga completo.
+    ...(sesiones.length || ins.certManual === true ? [] : [['Clases grabadas', false, 'Aún no publicadas']]),
     ...material.map(m => [m.nombre, hecho.has(m.id), hecho.has(m.id) ? 'Descargado' : 'Pendiente']),
     ...[...examenes, ...tareas].map(x => {
       const n = ent[x.id]?.grade;
@@ -288,7 +290,7 @@ function entregar(insId, ed, t) {
 
 async function avance(insId) {
   const d = await datosAlumno(insId);
-  pintar(banda(d.ed.courseName, 'Mi avance', d.listo ? 'Tu certificado está listo.' : 'Completa lo pendiente para habilitar tu certificado.') +
+  pintar(banda(d.ed.courseName, 'Mi avance', d.listo ? 'Tu certificado está listo.' : d.sesiones.length ? 'Completa lo pendiente para habilitar tu certificado.' : 'Tu certificado se habilita cuando se publiquen las clases grabadas y las descargues.') +
     `<div class="caja">${tabla(['Requisito', 'Estado'], d.requisitos.map(r => [esc(r[0]), `<span class="estado ${r[1] ? 'ok' : ''}">${esc(r[2])}</span>`]))}
     <br><nav>${boton('cert', 'Descargar certificado', '', 'cta', !d.listo)}${boton('volver', 'Volver al curso', '', 'sec')}</nav></div>`, {
     volver: () => aula(insId),
