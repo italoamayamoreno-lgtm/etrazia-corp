@@ -557,8 +557,17 @@ async function edicion(id) {
     bloque('Sesiones publicadas', ses.sort((a, b) => a.creado - b.creado).map(s => card(s.title, boton('editar', 'Editar', s.id, 'sec') + ' ' + boton('borrar', 'Borrar', s.id, 'sec'), 'Hasta el ' + fecha(s.vence))).join('') || '<p class="vacio">Sin sesiones.</p>') +
     bloque('Instructor', `<select id="inst"><option value="">Sin asignar</option>${inst.map(u => `<option value="${esc(u.id)}" ${u.id === ed.instructorId ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>${boton('asignar', 'Asignar')}
       <input id="iNombre" placeholder="Nombre de un instructor nuevo"><input id="iCorreo" type="email" placeholder="Su correo">${boton('altaInst', 'Registrar instructor', '', 'sec')}`) +
-    bloque('Evaluaciones', boton('revisar', 'Revisar entregas', '', 'sec')), {
+    bloque('Evaluaciones', boton('revisar', 'Revisar entregas', '', 'sec')) +
+    bloque('Borrar edición', `<p class="suave">Solo se puede borrar una edición sin alumnos inscritos. El curso, su material y sus simulacros no se borran.</p>${boton('borrarEd', 'Borrar esta edición', '', 'mini rojo')}`), {
     ...nav(),
+    borrarEd: async () => {
+      const inscritos = (await db.list('enrollments', 'editionId', id)).length;
+      if (inscritos) return alert(`No se puede borrar: hay ${inscritos} alumno(s) inscrito(s). Retíralos primero con "Quitar" en Alumnos.`);
+      if (!confirm(`¿Borrar la edición ${ed.courseName} · ${ed.name}? No se puede deshacer.`)) return;
+      for (const s of ses) { await db.del(`editions/${id}/sessions/${s.id}/secreto/video`); await db.del(`editions/${id}/sessions/${s.id}`); }
+      await db.del('editions/' + id);
+      adminCursos();
+    },
     vivo: async () => {
       if (val('zoom') && !soloWeb(val('zoom'))) throw new Error('El enlace debe empezar con https://');
       await db.update('editions/' + id, { horario: val('horario'), zoom: val('zoom') }); alert('Guardado.'); edicion(id);
