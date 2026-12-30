@@ -9,11 +9,12 @@ const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice
 const hoy = () => Date.now();
 const fecha = ms => new Date(ms).toLocaleDateString('es-PE');
 const soloWeb = u => /^https:\/\//i.test(u);
-let yo = null, acciones = {};
+let yo = null, acciones = {}, reloj = null;
 
 // ---------- utilidades de pantalla ----------
 function pintar(html, mapa = {}, ancho = false) {
   acciones = mapa;
+  clearInterval(reloj);
   $('#vista').className = ancho ? '' : 'caja';
   $('#vista').innerHTML = (demo ? '<p class="aviso demo">Modo demostración: los datos quedan solo en este navegador.</p>' : '') + html;
   window.scrollTo(0, 0);
@@ -40,6 +41,11 @@ document.addEventListener('click', async e => {
 });
 
 // ---------- archivos en partes ----------
+// Un enlace de Drive abre su visor; esta forma descarga el archivo de frente.
+function descargaDirecta(enlace) {
+  const m = enlace.match(/^https:\/\/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=download&)?id=)([\w-]+)/);
+  return m ? `https://drive.google.com/uc?export=download&id=${m[1]}` : enlace;
+}
 async function guardarArchivo(ruta, file, extra) {
   if (file.size > LIMITE) throw new Error('El archivo supera 5 MB. Usa un enlace de Drive.');
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -50,7 +56,7 @@ async function guardarArchivo(ruta, file, extra) {
 }
 async function bajarArchivo(ruta) {
   const d = await db.get(ruta);
-  if (d.enlace) { window.open(d.enlace, '_blank', 'noopener'); return; }
+  if (d.enlace) { window.open(descargaDirecta(d.enlace), '_blank', 'noopener'); return; }
   const trozos = [];
   for (let i = 0; i < d.partes; i++) trozos.push(db.unbytes((await db.get(`${ruta}/parts/${i}`)).data));
   const a = document.createElement('a');
@@ -123,11 +129,13 @@ const claseViva = ed => `<aside class="viva"><b>Clases en vivo</b><p>${esc(ed.ho
 async function datosAlumno(insId) {
   const ins = await db.get('enrollments/' + insId);
   const ed = await db.get('editions/' + ins.editionId);
-  const [sesiones, material, examenes, tareas, bajadas, entregas] = await Promise.all([
+  const [sesiones, material, evaluaciones, tareas, bajadas, entregas] = await Promise.all([
     db.list(`editions/${ed.id}/sessions`), db.list('materials', 'courseId', ed.courseId),
     db.list('exams', 'courseId', ed.courseId), db.list('tasks', 'courseId', ed.courseId),
     db.list('downloads', 'uid', yo.uid), db.list('submissions', 'uid', yo.uid)
   ]);
+  const examenes = evaluaciones.filter(x => !x.practica), simulacros = evaluaciones.filter(x => x.practica);
+  const intentos = entregas.filter(x => x.editionId === ed.id && x.clase === 'simulacro').sort((a, b) => a.cuando - b.cuando);
   const hecho = new Set(bajadas.filter(b => b.editionId === ed.id).map(b => b.itemId));
   const ent = Object.fromEntries(entregas.filter(x => x.editionId === ed.id).map(x => [x.itemId, x]));
   sesiones.sort((a, b) => a.creado - b.creado);
@@ -142,7 +150,7 @@ async function datosAlumno(insId) {
     })
   ];
   const listo = ins.certManual === true || (sesiones.length > 0 && requisitos.every(r => r[1]));
-  return { ins, ed, sesiones, material, examenes, tareas, hecho, ent, requisitos, listo };
+  return { ins, ed, sesiones, material, simulacros, intentos, examenes, tareas, hecho, ent, requisitos, listo };
 }
 const anotar = (ed, itemId) => db.set(`downloads/${ed.id}_${yo.uid}_${itemId}`, { uid: yo.uid, editionId: ed.id, itemId, cuando: hoy() });
 
@@ -163,6 +171,12 @@ async function aula(insId) {
     `<div class="caja">${boton('volver', 'Volver a mis cursos', '', 'enlace')}<div class="dos"><div>
     <h2>Clases grabadas</h2>${sesiones || '<p class="vacio">Las grabaciones aparecen aquí después de cada clase.</p>'}
     <h2>Material del curso</h2>${d.material.map(m => item(m.nombre, '', boton('material', 'Descargar', m.id, 'sec'))).join('') || '<p class="vacio">Sin material todavía.</p>'}
+    ${d.simulacros.length ? '<h2>Simulacro de examen</h2>' : ''}${d.simulacros.map(x => {
+      const hechos = d.intentos.filter(i => i.examId === x.id);
+      const mejor = hechos.length ? Math.max(...hechos.map(i => porcentaje(i.aciertos, x.preguntas.length))) : null;
+      return item(x.title, `${x.preguntas.length} preguntas · ${x.minutos} minutos · apruebas con ${x.minimo}%${mejor != null ? ` · Tu mejor nota: ${mejor}%` : ''}`,
+        `<span class="botones">${hechos.length ? boton('revision', 'Ver respuestas', x.id, 'sec') : ''}${boton('simular', hechos.length ? 'Intentar otra vez' : 'Dar simulacro', x.id, 'cta')}</span>`);
+    }).join('')}
     ${d.examenes.length + d.tareas.length ? '<h2>Evaluaciones</h2>' : ''}
     ${d.examenes.map(x => item(x.title, '', d.ent[x.id] ? `<span>${esc(d.ent[x.id].grade != null ? 'Nota ' + d.ent[x.id].grade : 'Enviado')}</span>` : boton('rendir', 'Rendir', x.id, 'sec'))).join('')}
     ${d.tareas.map(x => item(x.title, d.ent[x.id]?.comment || '', d.ent[x.id]?.grade != null ? `<span>${esc('Nota ' + d.ent[x.id].grade)}</span>` : boton('tarea', d.ent[x.id] ? 'Reemplazar' : 'Entregar', x.id, 'sec'))).join('')}
@@ -175,6 +189,8 @@ async function aula(insId) {
       await anotar(ed, id);
     },
     material: async id => { await bajarArchivo('materials/' + id); await anotar(ed, id); },
+    simular: id => simulacro(insId, ed, d.simulacros.find(x => x.id === id)),
+    revision: id => resultado(insId, ed, d.simulacros.find(x => x.id === id), d.intentos.filter(i => i.examId === id).pop().respuestas),
     rendir: id => rendir(insId, ed, d.examenes.find(x => x.id === id)),
     tarea: id => entregar(insId, ed, d.tareas.find(x => x.id === id)),
     avance: () => avance(insId)
@@ -193,6 +209,55 @@ function rendir(insId, ed, ex) {
       await db.set(`submissions/${ed.id}_${yo.uid}_${ex.id}`, { uid: yo.uid, editionId: ed.id, itemId: ex.id, clase: 'examen', respuestas, cuando: hoy() });
       aula(insId);
     }
+  });
+}
+
+const porcentaje = (aciertos, total) => Math.round(100 * aciertos / total);
+
+// ---------- simulacro: sin límite de intentos, nota y explicación al terminar ----------
+function simulacro(insId, ed, ex) {
+  const fin = hoy() + ex.minutos * 60000;
+  const marcadas = () => ex.preguntas.map((_, i) => { const r = $(`input[name=p${i}]:checked`); return r ? Number(r.value) : -1; });
+  let enviado = false;
+  const terminar = async () => {
+    if (enviado) return;
+    enviado = true;
+    const respuestas = marcadas(), aciertos = ex.preguntas.filter((p, i) => p.correcta === respuestas[i]).length;
+    const itemId = `${ex.id}-${nuevoId()}`;
+    try { await db.set(`submissions/${ed.id}_${yo.uid}_${itemId}`, { uid: yo.uid, editionId: ed.id, itemId, examId: ex.id, clase: 'simulacro', respuestas, aciertos, cuando: hoy() }); }
+    catch (err) { enviado = false; throw err; }
+    resultado(insId, ed, ex, respuestas);
+  };
+  pintar(`<div class="cronometro"><b id="tiempo"></b><span id="cuenta">0 de ${ex.preguntas.length} respondidas</span></div><h1>${esc(ex.title)}</h1>` +
+    ex.preguntas.map((p, i) => `<fieldset class="pregunta"><legend>${i + 1}. ${esc(p.texto)}</legend>${p.opciones.map((o, j) => `<label class="opc"><input type="radio" name="p${i}" value="${j}"><span>${esc(o)}</span></label>`).join('')}</fieldset>`).join('') +
+    `<nav>${boton('enviar', 'Terminar y ver mi nota', '', 'cta')}${boton('volver', 'Salir sin guardar', '', 'sec')}</nav>`, {
+    volver: () => { if (confirm('¿Salir? Este intento no se guardará.')) return aula(insId); },
+    enviar: async () => {
+      const faltan = marcadas().filter(r => r < 0).length;
+      if (confirm(faltan ? `Te faltan ${faltan} preguntas. ¿Terminar igual?` : '¿Terminar el simulacro?')) await terminar();
+    }
+  });
+  const marcar = () => {
+    const s = Math.max(0, Math.round((fin - hoy()) / 1000));
+    if (!$('#tiempo')) return clearInterval(reloj);
+    $('#tiempo').textContent = `Tiempo: ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    if (!s) { clearInterval(reloj); terminar().catch(() => alert('No se pudo guardar. Revisa tu internet y presiona Terminar.')); }
+  };
+  document.querySelectorAll('.pregunta input').forEach(r => r.addEventListener('change', () => { $('#cuenta').textContent = `${marcadas().filter(x => x >= 0).length} de ${ex.preguntas.length} respondidas`; }));
+  marcar(); reloj = setInterval(marcar, 1000);
+}
+
+function resultado(insId, ed, ex, respuestas) {
+  const total = ex.preguntas.length, aciertos = ex.preguntas.filter((p, i) => p.correcta === respuestas[i]).length;
+  const nota = porcentaje(aciertos, total), aprobado = nota >= ex.minimo;
+  pintar(`<div class="nota-final ${aprobado ? 'ok' : ''}"><b>${nota}%</b><div><h1>${aprobado ? '¡Aprobado!' : 'Todavía no'}</h1><p>Acertaste ${aciertos} de ${total}. Se aprueba con ${ex.minimo}%.</p></div></div>
+    <nav>${boton('otra', 'Intentar otra vez', '', 'cta')}${boton('volver', 'Volver al curso', '', 'sec')}</nav><h2>Revisión de tus respuestas</h2>` +
+    ex.preguntas.map((p, i) => {
+      const bien = p.correcta === respuestas[i];
+      return `<div class="revisada ${bien ? 'ok' : 'mal'}"><b>${i + 1}. ${esc(p.texto)}</b><p>Tu respuesta: ${esc(p.opciones[respuestas[i]] ?? 'Sin responder')} — <em>${bien ? 'Correcta' : 'Incorrecta'}</em></p>${bien ? '' : `<p>Respuesta correcta: ${esc(p.opciones[p.correcta])}</p>`}${p.explicacion ? `<small>${esc(p.explicacion)}</small>` : ''}</div>`;
+    }).join(''), {
+    otra: () => simulacro(insId, ed, ex),
+    volver: () => aula(insId)
   });
 }
 
@@ -286,6 +351,7 @@ async function materialCurso(courseId) {
   pintar(menu() + `<h1>Material de ${esc(curso.name)}</h1>
     <h2>Archivos</h2>${mat.map(m => fila('materials', m, m.nombre)).join('')}
     <input type="file" id="archivo"><input id="enlace" placeholder="O enlace de Drive (https://...)"><input id="nombre" placeholder="Nombre que verá el alumno">${boton('subir', 'Subir archivo')}
+    <h2>Simulacro</h2><p class="nota">Sube el archivo del simulacro (.json). El alumno lo da las veces que quiera y ve su nota al momento.</p><input type="file" id="simulacro" accept=".json">${boton('importar', 'Cargar simulacro')}
     <h2>Exámenes y tareas</h2>${exs.map(x => fila('exams', x, x.title)).join('')}${tas.map(x => fila('tasks', x, x.title)).join('')}
     <nav>${boton('examen', 'Nuevo examen', '', 'sec')}${boton('tareaN', 'Nueva tarea', '', 'sec')}</nav>`, {
     ...nav(),
@@ -302,6 +368,16 @@ async function materialCurso(courseId) {
       const d = await db.get(ruta);
       for (let i = 0; i < (d.partes || 0); i++) await db.del(`${ruta}/parts/${i}`);
       await db.del(ruta); materialCurso(courseId);
+    },
+    importar: async () => {
+      const file = $('#simulacro').files[0];
+      if (!file) throw new Error('Elige el archivo del simulacro.');
+      let x;
+      try { x = JSON.parse(await file.text()); } catch { throw new Error('El archivo no se pudo leer.'); }
+      const valida = p => p?.texto && Array.isArray(p.opciones) && p.opciones.length > 1 && Number.isInteger(p.correcta) && p.correcta >= 0 && p.correcta < p.opciones.length;
+      if (!x.title || !(x.minutos > 0) || !(x.minimo > 0) || !Array.isArray(x.preguntas) || !x.preguntas.length || !x.preguntas.every(valida)) throw new Error('El archivo no tiene el formato del simulacro.');
+      await db.set('exams/' + nuevoId(), { courseId, practica: true, title: x.title, minutos: x.minutos, minimo: x.minimo, preguntas: x.preguntas });
+      alert(`Simulacro cargado: ${x.preguntas.length} preguntas.`); materialCurso(courseId);
     },
     examen: () => nuevoExamen(courseId, () => materialCurso(courseId)),
     tareaN: () => pintar(menu() + `<h1>Nueva tarea</h1><input id="titulo" placeholder="Título"><textarea id="indic" rows="5" placeholder="Indicaciones"></textarea>${boton('guardar', 'Publicar tarea')}`, {
@@ -433,7 +509,7 @@ async function reportes(edId) {
   const datos = ins.map(i => {
     const u = users.find(x => x.id === i.uid) || { name: '?' };
     const bajo = new Set(baj.filter(b => b.uid === i.uid).map(b => b.itemId));
-    const notas = [...exs, ...tas].map(x => ent.find(s => s.uid === i.uid && s.itemId === x.id)?.grade);
+    const notas = [...exs.filter(x => !x.practica), ...tas].map(x => ent.find(s => s.uid === i.uid && s.itemId === x.id)?.grade);
     const nv = ses.filter(s => bajo.has(s.id)).length, nm = mat.filter(m => bajo.has(m.id)).length;
     const ok = i.certManual || (ses.length > 0 && nv === ses.length && nm === mat.length && notas.every(n => n != null && n >= NOTA_MIN));
     return { id: i.id, fila: [u.name, u.ingreso ? 'Sí' : 'No', `${nv} de ${ses.length}`, `${nm} de ${mat.length}`, notas.map(n => n ?? '-').join(' / ') || '-', ok ? 'Habilitado' : 'Pendiente'], ok };
@@ -474,6 +550,7 @@ async function revisar(edId, volver) {
   const nombres = {};
   for (const i of ins) nombres[i.uid] = (await db.get('users/' + i.uid))?.name;
   const titulo = id => [...exs, ...tas].find(x => x.id === id)?.title || 'Eliminado';
+  ent.splice(0, ent.length, ...ent.filter(s => s.clase !== 'simulacro'));
   pintar(`<nav>${boton('volver', 'Volver', '', 'sec')}</nav><h1>Entregas · ${esc(ed.name)}</h1>` + (ent.map((s, n) => card(
     `${nombres[s.uid] || 'Alumno'} · ${titulo(s.itemId)}`,
     s.clase === 'examen' ? esc('Nota ' + s.grade) : boton('ver', 'Ver archivo', s.id, 'sec'),
