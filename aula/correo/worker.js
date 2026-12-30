@@ -17,7 +17,16 @@ async function zohoToken(env, datos) {
   return j;
 }
 
+// El permiso de Zoho dura una hora: se guarda 50 minutos para no pedir uno en cada envio.
 async function acceso(env) {
+  const vigente = await env.CORREO.get('access');
+  if (vigente) return vigente;
+  const token = await nuevoAcceso(env);
+  await env.CORREO.put('access', token, { expirationTtl: 3000 });
+  return token;
+}
+
+async function nuevoAcceso(env) {
   if (!env.ZOHO_CLIENT_ID || !env.ZOHO_CLIENT_SECRET) throw new Fallo('Faltan los secretos de Zoho en Cloudflare.', 500);
   const guardado = await env.CORREO.get('refresh');
   if (guardado) return (await zohoToken(env, { grant_type: 'refresh_token', refresh_token: guardado })).access_token;
@@ -80,11 +89,6 @@ export default {
     const sale = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { 'Content-Type': 'application/json; charset=utf-8', ...cors } });
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     try {
-      // Abrir /estado en el navegador activa y comprueba la conexion, sin mostrar llaves.
-      if (req.method === 'GET' && new URL(req.url).pathname === '/estado') {
-        await cuenta(await acceso(env));
-        return sale({ ok: true, mensaje: 'Conectado con ' + DE });
-      }
       if (req.method !== 'POST') throw new Fallo('No encontrado.', 404);
       const idToken = (req.headers.get('Authorization') || '').replace(/^Bearer /, '');
       const yo = await leer('users/' + quien(idToken), idToken);

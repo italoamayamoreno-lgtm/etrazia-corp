@@ -52,9 +52,13 @@ async function guardarArchivo(ruta, file, extra, limite = LIMITE) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const partes = Math.ceil(bytes.length / PARTE);
   // Primero el documento principal: las reglas de las partes lo consultan.
-  await db.set(ruta, { ...extra, archivo: file.name, tipo: file.type, partes });
+  const marcar = ruta.startsWith('materials/');
+  await db.set(ruta, { ...extra, archivo: file.name, tipo: file.type, partes, ...(marcar ? { completo: false } : {}) });
   for (let i = 0; i < partes; i++) await db.set(`${ruta}/parts/${i}`, { data: db.bytes(bytes.subarray(i * PARTE, (i + 1) * PARTE)) });
+  if (marcar) await db.update(ruta, { completo: true });
 }
+// Lo agregado después del inicio de una edición se ve, pero no se exige para su certificado.
+const cuenta = (x, ed) => !x.creado || x.creado <= new Date(ed.start).setHours(23, 59, 59, 999);
 async function bajarArchivo(ruta) {
   const d = await db.get(ruta);
   if (d.enlace) { window.open(descargaDirecta(d.enlace), '_blank', 'noopener'); return; }
@@ -135,6 +139,7 @@ async function datosAlumno(insId) {
     db.list('exams', 'courseId', ed.courseId), db.list('tasks', 'courseId', ed.courseId),
     db.list('downloads', 'uid', yo.uid), db.list('submissions', 'uid', yo.uid)
   ]);
+  const visibles = material.filter(m => m.completo !== false);
   const examenes = evaluaciones.filter(x => !x.practica), simulacros = evaluaciones.filter(x => x.practica);
   const intentos = entregas.filter(x => x.editionId === ed.id && x.clase === 'simulacro').sort((a, b) => a.cuando - b.cuando);
   const hecho = new Set(bajadas.filter(b => b.editionId === ed.id).map(b => b.itemId));
@@ -146,14 +151,14 @@ async function datosAlumno(insId) {
     ...sesiones.map(s => [s.title, hecho.has(s.id), hecho.has(s.id) ? 'Descargado' : 'Pendiente']),
     // Sin grabaciones todavía, se muestran como pendiente para que el avance no salga completo.
     ...(sesiones.length || ins.certManual === true ? [] : [['Clases grabadas', false, 'Aún no publicadas']]),
-    ...material.map(m => [m.nombre, hecho.has(m.id), hecho.has(m.id) ? 'Descargado' : 'Pendiente']),
-    ...[...examenes, ...tareas].map(x => {
+    ...visibles.filter(m => cuenta(m, ed)).map(m => [m.nombre, hecho.has(m.id), hecho.has(m.id) ? 'Descargado' : 'Pendiente']),
+    ...[...examenes, ...tareas].filter(x => cuenta(x, ed)).map(x => {
       const n = ent[x.id]?.grade;
       return [x.title, n != null && n >= NOTA_MIN, n != null ? 'Nota ' + n : ent[x.id] ? 'Por calificar' : 'Pendiente'];
     })
   ];
   const listo = ins.certManual === true || (sesiones.length > 0 && requisitos.every(r => r[1]));
-  return { ins, ed, sesiones, material, simulacros, intentos, examenes, tareas, hecho, ent, requisitos, listo };
+  return { ins, ed, sesiones, material: visibles, simulacros, intentos, examenes, tareas, hecho, ent, requisitos, listo };
 }
 const anotar = (ed, itemId) => db.set(`downloads/${ed.id}_${yo.uid}_${itemId}`, { uid: yo.uid, editionId: ed.id, itemId, cuando: hoy() });
 
@@ -316,7 +321,10 @@ async function certificado(nombre, ed) {
   linea('ETRAZIA ACADEMY', 36, 11, 'bold', '#B87333');
   linea('CERTIFICADO DE FINALIZACIÓN', 52, 26, 'bold', '#0B1120');
   linea('Otorgado a', 72, 13);
-  linea(nombre, 91, 30, 'bold', '#D97706');
+  pdf.setFont('helvetica', 'bold');
+  let tam = 30;
+  while (tam > 10 && pdf.setFontSize(tam).getTextWidth(nombre) > 180) tam--;
+  linea(nombre, 91, tam, 'bold', '#D97706');
   pdf.setDrawColor('#CBD5E1'); pdf.setLineWidth(.4); pdf.line(104, 99, 264, 99);
   linea('por completar el programa', 112, 13); linea(ed.courseName, 124, 19, 'bold', '#0B1120');
   const horas = infoCurso(ed.courseName).horas;
@@ -388,8 +396,8 @@ async function subirCarpeta(grupos, aviso) {
       }
       const previo = (await db.list('materials', 'courseId', curso.id)).find(m => m.archivo === f.name);
       // Si una carga anterior quedó a medias, falta su última parte y se vuelve a subir.
-      if (previo && await db.get(`materials/${previo.id}/parts/${previo.partes - 1}`)) { repetidos++; continue; }
-      await guardarArchivo('materials/' + (previo?.id || nuevoId()), f, { courseId: curso.id, nombre: tituloArchivo(f.name), companyId: EMPRESA }, LIMITE_MATERIAL);
+      if (previo && previo.completo !== false && await db.get(`materials/${previo.id}/parts/${previo.partes - 1}`)) { repetidos++; continue; }
+      await guardarArchivo('materials/' + (previo?.id || nuevoId()), f, { creado: previo ? previo.creado || 0 : hoy(), courseId: curso.id, nombre: tituloArchivo(f.name), companyId: EMPRESA }, LIMITE_MATERIAL);
       subidos++;
     } catch (e) { fallos.push(`${f.name} (${e.message})`); }
   }
@@ -472,7 +480,7 @@ async function adminCursos() {
 async function materialCurso(courseId) {
   const curso = await db.get('courses/' + courseId);
   const [mat, exs, tas] = await Promise.all(['materials', 'exams', 'tasks'].map(c => db.list(c, 'courseId', courseId)));
-  const fila = (col, x, nombre) => card(nombre, boton('borrar', 'Borrar', `${col}/${x.id}`, 'sec'));
+  const fila = (col, x, nombre) => card(x.completo === false ? `${nombre} (subida incompleta: borra y vuelve a subir)` : nombre, boton('borrar', 'Borrar', `${col}/${x.id}`, 'sec'));
   const info = infoCurso(curso.name);
   panel(curso.name, 'Material, simulacro y evaluaciones del curso.',
     bloque('Archivos', `${mat.map(m => fila('materials', m, m.nombre)).join('')}
@@ -485,8 +493,8 @@ async function materialCurso(courseId) {
     subir: async () => {
       const file = $('#archivo').files[0], enlace = val('enlace'), id = nuevoId();
       const nombre = val('nombre') || file?.name;
-      if (file) await guardarArchivo('materials/' + id, file, { courseId, nombre, companyId: EMPRESA }, LIMITE_MATERIAL);
-      else if (soloWeb(enlace) && nombre) await db.set('materials/' + id, { courseId, nombre, enlace, companyId: EMPRESA });
+      if (file) await guardarArchivo('materials/' + id, file, { creado: hoy(), courseId, nombre, companyId: EMPRESA }, LIMITE_MATERIAL);
+      else if (soloWeb(enlace) && nombre) await db.set('materials/' + id, { creado: hoy(), courseId, nombre, enlace, companyId: EMPRESA });
       else throw new Error('Elige un archivo, o pega un enlace con https:// y ponle nombre.');
       materialCurso(courseId);
     },
@@ -509,7 +517,7 @@ async function materialCurso(courseId) {
     tareaN: () => panel(curso.name, 'Nueva tarea', bloque('Datos de la tarea', `<input id="titulo" placeholder="Título"><textarea id="indic" rows="5" placeholder="Indicaciones"></textarea>${boton('guardar', 'Publicar tarea')}`), {
       ...nav(), guardar: async () => {
         if (!val('titulo')) throw new Error('Escribe el título.');
-        await db.set('tasks/' + nuevoId(), { courseId, title: val('titulo'), indicaciones: val('indic') }); materialCurso(courseId);
+        await db.set('tasks/' + nuevoId(), { creado: hoy(), courseId, title: val('titulo'), indicaciones: val('indic') }); materialCurso(courseId);
       }
     })
   });
@@ -537,7 +545,7 @@ function nuevoExamen(courseId, volver) {
       if (!titulo || !preguntas.length) throw new Error('Falta el título o las preguntas.');
       const id = nuevoId();
       await db.set('examKeys/' + id, { correctas });
-      await db.set('exams/' + id, { courseId, title: titulo, preguntas });
+      await db.set('exams/' + id, { creado: hoy(), courseId, title: titulo, preguntas });
       volver();
     }
   }, '');
@@ -548,12 +556,13 @@ async function edicion(id) {
   const ed = await db.get('editions/' + id);
   const [ses, users] = await Promise.all([db.list(`editions/${id}/sessions`), db.list('users')]);
   const inst = users.filter(u => u.role === 'instructor');
-  const enDosMeses = new Date(); enDosMeses.setMonth(enDosMeses.getMonth() + 2);
+  const tope = desde => { const d = new Date(desde); d.setMonth(d.getMonth() + 2); d.setHours(23, 59, 59, 999); return d.getTime(); };
+  const dia = ms => new Date(ms).toLocaleDateString('en-CA');
   let editando = null;
   panel(ed.courseName, `Edición ${ed.name} · inicia el ${fecha(ed.start)}`,
     bloque('Clases en vivo', `<input id="horario" placeholder="Días y hora, por ejemplo: martes y jueves, 7 pm" value="${esc(ed.horario)}"><input id="zoom" placeholder="Enlace de Zoom de la clase en vivo (https://...)" value="${esc(ed.zoom)}">${boton('vivo', 'Guardar clase en vivo')}`) +
     bloque('Sesión grabada', `<input id="titulo" placeholder="Título de la sesión"><input id="enlace" placeholder="Enlace de la grabación en Zoom (https://...)"><input id="codigo" placeholder="Código de acceso (si tiene)">
-      <small>Disponible hasta</small><input id="vence" type="date" value="${enDosMeses.toISOString().slice(0, 10)}">${boton('guardar', 'Guardar sesión')}`) +
+      <small>Disponible hasta</small><input id="vence" type="date" value="${dia(tope(hoy()))}">${boton('guardar', 'Guardar sesión')}`) +
     bloque('Sesiones publicadas', ses.sort((a, b) => a.creado - b.creado).map(s => card(s.title, boton('editar', 'Editar', s.id, 'sec') + ' ' + boton('borrar', 'Borrar', s.id, 'sec'), 'Hasta el ' + fecha(s.vence))).join('') || '<p class="vacio">Sin sesiones.</p>') +
     bloque('Instructor', `<select id="inst"><option value="">Sin asignar</option>${inst.map(u => `<option value="${esc(u.id)}" ${u.id === ed.instructorId ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>${boton('asignar', 'Asignar')}
       <input id="iNombre" placeholder="Nombre de un instructor nuevo"><input id="iCorreo" type="email" placeholder="Su correo">${boton('altaInst', 'Registrar instructor', '', 'sec')}`) +
@@ -575,6 +584,8 @@ async function edicion(id) {
     guardar: async () => {
       if (!val('titulo') || !soloWeb(val('enlace')) || !val('vence')) throw new Error('Completa título, enlace con https:// y fecha.');
       const previa = ses.find(s => s.id === editando);
+      const limite = tope(previa?.creado || hoy());
+      if (new Date(val('vence') + 'T23:59').getTime() > limite) throw new Error(`El video puede estar disponible como máximo 2 meses: hasta el ${fecha(limite)}.`);
       const ruta = `editions/${id}/sessions/${editando || nuevoId()}`;
       await db.set(ruta, { title: val('titulo'), vence: new Date(val('vence') + 'T23:59').getTime(), creado: previa?.creado || hoy() });
       await db.set(ruta + '/secreto/video', { enlace: val('enlace'), codigo: val('codigo') });
@@ -594,7 +605,7 @@ async function edicion(id) {
 async function registrar(correo, nombre, rol) {
   const previo = (await db.list('users', 'email', correo))[0];
   if (previo) {
-    if (rol === 'instructor' && previo.role !== 'instructor') throw new Error('Ese correo ya es de un alumno. Usa otro para el instructor.');
+    if (previo.role !== rol) throw new Error(`Ese correo ya está registrado como ${previo.role === 'admin' ? 'administrador' : previo.role}. Usa otro.`);
     return previo.id;
   }
   if (!correo.includes('@') || !nombre) throw new Error('Escribe nombre y correo.');
@@ -630,7 +641,7 @@ async function adminAlumnos() {
     return `<article class="alumno" data-busca="${esc(llano(u.name + ' ' + u.email))}">
       <header><span class="avatar">${esc(iniciales(u.name))}</span>
         <div class="quien"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></div>
-        ${boton('reenviar', 'Reenviar acceso', u.email, 'mini')}</header>
+        ${boton('nombre', 'Editar nombre', u.id, 'mini')}${boton('reenviar', 'Reenviar acceso', u.email, 'mini')}</header>
       <ul>${cursos || '<li class="nada">Sin cursos asignados</li>'}</ul></article>`;
   }).join('');
   panel('Alumnos', 'Inscribe y gestiona los accesos.', bloque('Inscribir alumno', `<input id="correo" type="email" placeholder="Correo"><input id="nombre" placeholder="Nombre completo (saldrá en el certificado)">
@@ -640,12 +651,19 @@ async function adminAlumnos() {
       const ed = edDe[val('ed')];
       if (!ed) throw new Error('Primero crea una edición.');
       const uid = await registrar(val('correo').toLowerCase(), val('nombre'), 'alumno');
-      await db.set(`enrollments/${ed.id}_${uid}`, { uid, editionId: ed.id, courseId: ed.courseId, certManual: false });
+      const repetido = ins.some(i => i.id === `${ed.id}_${uid}`);
+      if (!repetido) await db.set(`enrollments/${ed.id}_${uid}`, { uid, editionId: ed.id, courseId: ed.courseId, certManual: false });
       await db.set(`access/${ed.courseId}_${uid}`, { uid, courseId: ed.courseId });
+      if (repetido) { alert('Ya estaba inscrito en esta edición. No se cambió nada.'); return adminAlumnos(); }
       await bienvenida(ed.id, uid);
       adminAlumnos();
     },
     saludar: async id => { const i = ins.find(x => x.id === id); await bienvenida(i.editionId, i.uid); },
+    nombre: async id => {
+      const n = prompt('Nombre completo (saldrá en el certificado)', users.find(u => u.id === id).name)?.trim();
+      if (!n) return;
+      await db.update('users/' + id, { name: n }); adminAlumnos();
+    },
     reenviar: async c => { await auth.reset(c); alert('Correo enviado.'); },
     quitar: async id => {
       if (!confirm('¿Retirar este curso al alumno?')) return;
@@ -673,10 +691,11 @@ async function reportes(edId) {
   const datos = ins.map(i => {
     const u = users.find(x => x.id === i.uid) || { name: '?' };
     const bajo = new Set(baj.filter(b => b.uid === i.uid).map(b => b.itemId));
-    const notas = [...exs.filter(x => !x.practica), ...tas].map(x => ent.find(s => s.uid === i.uid && s.itemId === x.id)?.grade);
-    const nv = ses.filter(s => bajo.has(s.id)).length, nm = mat.filter(m => bajo.has(m.id)).length;
-    const ok = i.certManual || (ses.length > 0 && nv === ses.length && nm === mat.length && notas.every(n => n != null && n >= NOTA_MIN));
-    return { id: i.id, fila: [u.name, u.ingreso ? 'Sí' : 'No', `${nv} de ${ses.length}`, `${nm} de ${mat.length}`, notas.map(n => n ?? '-').join(' / ') || '-', ok ? 'Habilitado' : 'Pendiente'], ok };
+    const exigido = mat.filter(m => m.completo !== false && cuenta(m, ed));
+    const notas = [...exs.filter(x => !x.practica), ...tas].filter(x => cuenta(x, ed)).map(x => ent.find(s => s.uid === i.uid && s.itemId === x.id)?.grade);
+    const nv = ses.filter(s => bajo.has(s.id)).length, nm = exigido.filter(m => bajo.has(m.id)).length;
+    const ok = i.certManual || (ses.length > 0 && nv === ses.length && nm === exigido.length && notas.every(n => n != null && n >= NOTA_MIN));
+    return { id: i.id, fila: [u.name, u.ingreso ? 'Sí' : 'No', `${nv} de ${ses.length}`, `${nm} de ${exigido.length}`, notas.map(n => n ?? '-').join(' / ') || '-', ok ? 'Habilitado' : 'Pendiente'], ok };
   });
   const cab = ['Alumno', 'Ingresó', 'Videos', 'Material', 'Notas', 'Certificado'];
   panel('Reportes', 'Avance y certificados por edición.', cifras([[datos.length, 'Inscritos'], [datos.filter(d => d.ok).length, 'Con certificado habilitado']]) + `<select id="ed">${eds.map(e => `<option value="${esc(e.id)}" ${e.id === ed.id ? 'selected' : ''}>${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>
