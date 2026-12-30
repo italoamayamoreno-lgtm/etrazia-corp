@@ -609,11 +609,21 @@ async function bienvenida(editionId, uid) {
 async function adminAlumnos() {
   const [eds, users, ins] = await Promise.all([db.list('editions'), db.list('users', 'role', 'alumno'), db.list('enrollments')]);
   const edDe = Object.fromEntries(eds.map(e => [e.id, e]));
-  const filas = users.map(u => [esc(u.name) + `<small>${esc(u.email)}</small>`,
-    ins.filter(i => i.uid === u.id && edDe[i.editionId]).map(i => esc(`${edDe[i.editionId].courseName} · ${edDe[i.editionId].name}`) + ' ' + boton('quitar', 'Quitar', i.id, 'sec') + (correoWorker ? ' ' + boton('saludar', 'Enviar bienvenida', i.id, 'sec') : '')).join('<br>'),
-    boton('reenviar', 'Reenviar acceso', u.email, 'sec')]);
+  const iniciales = n => (n || '?').trim().split(/\s+/).slice(0, 2).map(p => p[0]).join('').toUpperCase();
+  const fichas = [...users].sort((x, y) => (x.name || '').localeCompare(y.name || '')).map(u => {
+    const cursos = ins.filter(i => i.uid === u.id && edDe[i.editionId]).map(i => {
+      const e = edDe[i.editionId];
+      return `<li><div><b>${esc(e.courseName)}</b><small>${esc(e.name)}</small></div><div class="acc">
+        ${correoWorker ? boton('saludar', 'Enviar bienvenida', i.id, 'mini') : ''}${boton('quitar', 'Quitar', i.id, 'mini rojo')}</div></li>`;
+    }).join('');
+    return `<article class="alumno" data-busca="${esc(llano(u.name + ' ' + u.email))}">
+      <header><span class="avatar">${esc(iniciales(u.name))}</span>
+        <div class="quien"><b>${esc(u.name)}</b><small>${esc(u.email)}</small></div>
+        ${boton('reenviar', 'Reenviar acceso', u.email, 'mini')}</header>
+      <ul>${cursos || '<li class="nada">Sin cursos asignados</li>'}</ul></article>`;
+  }).join('');
   panel('Alumnos', 'Inscribe y gestiona los accesos.', bloque('Inscribir alumno', `<input id="correo" type="email" placeholder="Correo"><input id="nombre" placeholder="Nombre completo (saldrá en el certificado)">
-    <select id="ed">${eds.map(e => `<option value="${esc(e.id)}">${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>${boton('inscribir', 'Inscribir')}`) + bloque('Inscritos', tabla(['Alumno', 'Cursos', 'Acceso'], filas)), {
+    <select id="ed">${eds.map(e => `<option value="${esc(e.id)}">${esc(e.courseName + ' · ' + e.name)}</option>`).join('')}</select>${boton('inscribir', 'Inscribir')}`) + bloque(`Inscritos (${users.length})`, users.length ? `<input id="buscar" type="search" placeholder="Buscar por nombre o correo">${fichas}` : '<p>Todavía no hay alumnos.</p>'), {
     ...nav(),
     inscribir: async () => {
       const ed = edDe[val('ed')];
@@ -634,6 +644,10 @@ async function adminAlumnos() {
       adminAlumnos();
     }
   }, 'mAlumnos');
+  $('#buscar')?.addEventListener('input', () => {
+    const q = llano(val('buscar'));
+    document.querySelectorAll('.alumno').forEach(f => { f.hidden = !f.dataset.busca.includes(q); });
+  });
   $('#correo').addEventListener('change', () => { const u = users.find(x => x.email === val('correo').toLowerCase()); if (u) $('#nombre').value = u.name; });
 }
 

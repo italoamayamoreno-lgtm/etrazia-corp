@@ -111,3 +111,19 @@ main:has(.portada)+footer{margin-top:0}
 .grupo{border:1px solid var(--borde);border-radius:10px;padding:12px 14px;margin:12px 0;min-width:0}
 .grupo label{display:block;font-size:13px}.grupo .fila-arch{display:flex;align-items:flex-start;gap:8px;margin:10px 0;line-height:1.4}
 .grupo .fila-arch input{width:auto;flex:none;margin:2px 0 0;padding:0}.grupo .fila-arch span{min-width:0;overflow-wrap:anywhere}
+
+.alumno{border:1px solid var(--borde);border-radius:12px;margin:12px 0;overflow:hidden;background:#fff}
+.alumno[hidden]{display:none}
+.alumno header{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--hielo);border-bottom:1px solid var(--borde);flex-wrap:wrap}
+.avatar{width:42px;height:42px;flex:none;border-radius:50%;background:var(--navy);color:#fff;border:2px solid var(--cobre);display:flex;align-items:center;justify-content:center;font:800 14px Montserrat,sans-serif}
+.alumno .quien{flex:1;min-width:150px;overflow-wrap:anywhere}
+.alumno small{display:block;color:#64748B}
+.alumno ul{list-style:none;margin:0;padding:0}
+.alumno li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-left:3px solid var(--cobre);flex-wrap:wrap}
+.alumno li+li{border-top:1px solid #E2E8F0}
+.alumno li.nada{color:#64748B;border-left-color:var(--borde)}
+.alumno .acc{display:flex;gap:8px;flex-wrap:wrap}
+button.mini{font-size:12px;padding:6px 12px;background:#fff;color:var(--navy);border-color:var(--borde)}
+button.mini:hover{border-color:var(--navy)}
+button.mini.rojo{color:#B91C1C}
+button.mini.rojo:hover{border-color:#B91C1C;background:#FEF2F2}
